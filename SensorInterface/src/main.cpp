@@ -29,7 +29,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <vector>
 #include "araviscapture.h"
 #include "v4l2capture.h"
-#include "leptoncapture.h"
 #include "sensorinterface.h"
 #include <sepia/util/progargs.h>
 #include <sepia/comm/globalreceiver.h>
@@ -61,7 +60,7 @@ int main( int argc, char *argv[] )
 
     ProgArgs::init( argc, argv );
 
-    ProgArgs::addOptionDefaults( "interface", &interface, "Interface to use, supported: \"V4L2\", \"LEPTON\",\"ARAVIS\"" );
+    ProgArgs::addOptionDefaults( "interface", &interface, "Interface to use, supported: \"V4L2\", \"ARAVIS\"" );
     ProgArgs::addOptionDefaults( "cameras", &cameras, "cameras" );
     ProgArgs::addOptionDefaults( "output_name", &output_name, "Output Group Name" );
 
@@ -91,10 +90,6 @@ int main( int argc, char *argv[] )
     else if( interface == "ARAVIS" )
     {
         capture = new AravisCapture( cameras );
-    }
-    else if( interface == "LEPTON" )
-    {
-        capture = new LeptonCapture( "/dev/null" );
     }
     else
     {

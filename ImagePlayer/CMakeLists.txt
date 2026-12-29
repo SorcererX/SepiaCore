@@ -1,4 +1,5 @@
 project(ImagePlayer)
+set(SEPIA_PREFIX /usr/local CACHE PATH "Install prefix of SepiaStream and SepiaComm")
 
 aux_source_directory(src SRC_LIST)
 set( HEADER_FILES
@@ -7,9 +8,9 @@ set( HEADER_FILES
 find_package(OpenCV REQUIRED)
 
 include_directories(defs)
-include_directories(/usr/local/include)
+include_directories(${SEPIA_PREFIX}/include)
 
 add_executable(${PROJECT_NAME} ${SRC_LIST} ${HEADER_FILES})
-target_link_libraries( ${PROJECT_NAME} -L/usr/local/lib -lSepiaStream )
+target_link_libraries( ${PROJECT_NAME} -L${SEPIA_PREFIX}/lib -lSepiaStream )
 target_link_libraries( ${PROJECT_NAME} ${OpenCV_LIBS} )
 target_link_libraries( ${PROJECT_NAME} -lrt -pthread )
