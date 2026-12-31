@@ -33,7 +33,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <unistd.h>
 #include <cmath>
 #include <string.h>
+#include <cstddef>
 #include <functional>
+#include <algorithm>
+#include "recording.h"
 
 double timevaldiff( struct timeval* a, struct timeval* b)
 {
@@ -66,7 +69,7 @@ void Playback::enableLoop( bool enable )
     m_loop = enable;
 }
 
-bool Playback::readImages( std::ifstream& input, sepia::Writer*& output )
+bool Playback::readImages( std::ifstream& input, sepia::Writer*& output, std::size_t a_headerSize )
 {
     sepia::Stream::group_header_t group_header;
 
@@ -75,11 +78,13 @@ bool Playback::readImages( std::ifstream& input, sepia::Writer*& output )
         return false;
     }
 
+    // Image headers of a_headerSize bytes: fields this build does not know are skipped, missing ones stay 0.
+    const std::size_t known = std::min( a_headerSize, sizeof( sepia::Stream::image_header_t ) );
     for( size_t i = 0; i < group_header.count; i++ )
     {
-        sepia::Stream::image_header_t hdr;
+        sepia::Stream::image_header_t hdr{};
 
-        if( !input.read( (char*) &hdr, sizeof( sepia::Stream::image_header_t ) ) )
+        if( !input.read( (char*) &hdr, known ) || !input.ignore( a_headerSize - known ) )
         {
             return false;
         }
@@ -166,7 +171,20 @@ void Playback::own_thread()
         }
         std::cout << "Playing " << filename << std::endl;
 
-        while( !input.eof() && readImages( input, output ) )
+        // Recordings with a recording header give their image headers' size; older ones have the original headers.
+        std::size_t headerSize = offsetof( sepia::Stream::image_header_t, offset_x );
+        RecordingHeader header;
+        if( input.read( (char*) &header, sizeof( header ) ) && header.valid() )
+        {
+            headerSize = header.image_header_size;
+        }
+        else
+        {
+            input.clear();
+            input.seekg( 0, std::ios::beg );
+        }
+
+        while( !input.eof() && readImages( input, output, headerSize ) )
         {
             if( output == NULL )
             {
@@ -200,4 +218,6 @@ void Playback::own_thread()
         }
         input.close();
     }
+
+    delete output;
 }

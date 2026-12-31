@@ -3,6 +3,7 @@ set(SEPIA_PREFIX /usr/local CACHE PATH "Install prefix of SepiaStream and SepiaC
 aux_source_directory(src SRC_LIST)
 set( HEADER_FILES
      ${CMAKE_SOURCE_DIR}/SensorRecorder/defs/record.h
+     ${CMAKE_SOURCE_DIR}/SensorRecorder/defs/recording.h
      ${CMAKE_SOURCE_DIR}/SensorRecorder/defs/playback.h )
 
 find_package(OpenCV REQUIRED)

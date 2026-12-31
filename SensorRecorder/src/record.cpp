@@ -24,6 +24,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include "record.h"
+#include "recording.h"
 #include <fstream>
 #include <string>
 #include <iostream>
@@ -85,6 +86,18 @@ void Record::own_thread()
 
             output.open( filename, std::fstream::out | std::fstream::app );
             std::cout << std::endl << "Writing to: " << filename << " " << std::flush;
+            // Listed for playback (which reads the files in the list's order).
+            list << filename << std::endl;
+            // A new file starts with the recording header (appended to, a file has it already).
+            output.seekp( 0, std::ios::end );
+            if( output.tellp() == 0 )
+            {
+                RecordingHeader header;
+                std::memcpy( header.magic, RecordingHeader::sm_magic, sizeof( header.magic ) );
+                header.version = RecordingHeader::sm_version;
+                header.image_header_size = sizeof( sepia::Stream::image_header_t );
+                output.write( (char*) &header, sizeof( header ) );
+            }
         }
 
         output.write( (char*) m_shared->getGroupHeader(), sizeof( sepia::Stream::group_header_t ) );

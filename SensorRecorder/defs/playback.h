@@ -2,6 +2,7 @@
 #define PLAYBACK_H
 #include <sepia/util/threadobject.h>
 #include <sepia/writer.h>
+#include <cstddef>
 
 class Playback : public sepia::util::ThreadObject
 {
@@ -13,7 +14,8 @@ public:
 
 protected:
     void own_thread();
-    bool readImages(std::ifstream& input, sepia::Writer*& output );
+    // Reads one frame; its image headers are a_headerSize bytes each in the file.
+    bool readImages( std::ifstream& input, sepia::Writer*& output, std::size_t a_headerSize );
 
 private:
     std::string m_groupName;
