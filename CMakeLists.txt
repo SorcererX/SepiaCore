@@ -11,3 +11,6 @@ add_subdirectory(Test)
 add_subdirectory(SensorConverter)
 add_subdirectory(ImagePlayer)
 add_subdirectory(SensorRecorder)
+
+# The camera protocol, for programs outside SepiaCore that speak it (e.g. Cuttlefish).
+install(FILES camera_msgs.proto DESTINATION share/sepia)
