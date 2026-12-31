@@ -6,6 +6,7 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=native -O3 -fopenmp")
 #set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DLINUX -std=c++14 -g -O0")
 
 add_subdirectory(SensorInterface)
+add_subdirectory(AsiClient)
 add_subdirectory(Test)
 add_subdirectory(SensorConverter)
 add_subdirectory(SensorViewer)

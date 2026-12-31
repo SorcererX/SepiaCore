@@ -1,0 +1,7 @@
+/* Only ZWO's API is exported; SepiaStream, SepiaComm and the protobuf code stay inside the library. */
+{
+    global:
+        ASI*;
+    local:
+        *;
+};
