@@ -1,47 +1,32 @@
 #ifndef V4L2CAPTURE_H
 #define V4L2CAPTURE_H
-#include "messages.pb.h"
-#include <sepia/comm/observer.h>
-#include <vector>
 #include <atomic>
-#include <thread>
+#include <featurecamera.h>
+#include <memory>
 #include <sensorinterface.h>
+#include <vector>
 
-namespace sepia
+// V4L2 video capture devices (UVC webcams, capture cards). Opens the first a_cameras of them (all with 0) and
+// writes each one's frames to its own stream, "V4L2_0", "V4L2_1", ...: Motion-JPEG and YUV decoded to RGB24, grey,
+// 16-bit grey, Bayer and RGB as they come. The pixel format, frame size and frame rate, and the device's own
+// controls, can be read and set through camera_msgs.proto (see CameraService), as for the other interfaces.
+class V4L2Capture : public SensorInterface
 {
-    class Writer;
+public:
+    explicit V4L2Capture( int a_cameras );
+    ~V4L2Capture() override;
+    void stop() override;
+    void join() override;
+    void start() override;
+    bool isTerminated() override;
+    std::vector< FeatureCamera* > featureCameras() override;
 
-    namespace util
-    {
-        class ThreadBarrier;
-    }
-}
-class V4L2Camera;
+private:
+    class Camera;
 
-class V4L2Capture
-      : public SensorInterface
-      , public sepia::comm::Observer< cuttlefish_msgs::V4L2Control >
-{
-    public:
-        V4L2Capture( const int devices );
-        ~V4L2Capture();
-        void stop();
-        void join();
-        void start();
-        void addCamera( const std::string& a_camera );
-        bool isTerminated();
-
-    protected:
-        void receive( const cuttlefish_msgs::V4L2Control* msg );
-        void acquisition_thread( const int camera_no );
-
-    private:
-        std::vector< V4L2Camera* > m_cameras;
-        std::vector< bool > m_acquisition;
-        std::vector< std::thread* > m_threads;
-        std::atomic_bool m_terminate;
-        sepia::util::ThreadBarrier* m_barrier;
-        sepia::Writer* m_writer;
-
+    int m_cameraCount;
+    std::vector< std::unique_ptr< Camera > > m_cameras;
+    std::atomic_bool m_terminate{ false };
 };
+
 #endif // V4L2CAPTURE_H

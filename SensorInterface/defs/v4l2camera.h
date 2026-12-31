@@ -1,64 +1,125 @@
 #ifndef V4L2CAMERA_H
 #define V4L2CAMERA_H
-#include <string>
-#include <linux/videodev2.h>
+#include <cerrno>
+#include <cstddef>
 #include <cstdint>
-#include <map>
+#include <linux/videodev2.h>
+#include <stdexcept>
+#include <string>
 #include <vector>
-#include <boost/thread.hpp>
 
-namespace V4L2Interface
-{
-    struct buffer;
-}
-
+// A V4L2 video capture device (a UVC webcam, a capture card): its formats, frame sizes, frame rates and controls,
+// and streaming into memory-mapped buffers. Not thread safe, except wait(): V4L2Capture locks around it. Errors
+// throw V4L2Camera::Error with the device's and the system's message.
 class V4L2Camera
 {
+public:
+    // An error of the device, with the system's error number (ENODEV once it is unplugged).
+    class Error : public std::runtime_error
+    {
     public:
-        V4L2Camera( std::string filename );
-        ~V4L2Camera();
-        void listFormats();
-        std::vector< v4l2_fmtdesc >& getFormats();
-        std::vector< v4l2_frmsizeenum >& getFrameSizes( u_int32_t format );
-        std::vector< v4l2_frmivalenum >& getFrameIntervals( u_int32_t format, u_int32_t width, u_int32_t height );
-        void setFormat( u_int32_t format, u_int32_t width, u_int32_t height );
-        void init_mmap();
-        void open();
-        void readyCapture();
-        void startCapture();
-        void stopCapture();
-        bool readyFrame();
-        bool readFrame( unsigned char* input, unsigned int &size, struct timeval& timestamp );
-        struct v4l2_format getCurrentFormat();
-        void printFormatList();
-        int getFileDesc();
-        bool setAbsoluteExposure( int msec );
-        bool getAbsoluteExposure( int& msec );
-        bool setPowerLineFrequencyTo50HZ();
-        bool setManualExposure();
-        bool setAutoExposure();
-        bool setGain( int value );
-        bool getGain( int& value );
+        Error( const std::string& a_message, int a_errno )
+            : std::runtime_error( a_message )
+            , m_errno( a_errno )
+        {
+        }
 
-    protected:
-        void open_device();
+        bool gone() const
+        {
+            return m_errno == ENODEV || m_errno == ENOENT;
+        }
 
-    private:
-        int m_fd;
-        std::string m_deviceName;
-        struct v4l2_capability m_capability;
-        struct v4l2_pix_format m_format;
-        struct v4l2_format m_completeFormat; // WTF?
-        struct v4l2_cropcap m_cropCapability;
-        struct v4l2_crop m_crop;
-        //struct v4lconvert_data* m_convert;
-        std::vector< v4l2_fmtdesc > m_formatList;
-        std::map< u_int32_t, std::vector< v4l2_frmsizeenum > > m_frameSizeList;
-        std::map< u_int32_t, std::map< std::pair< u_int32_t, u_int32_t >, std::vector< v4l2_frmivalenum > > > m_fpsList;
-        unsigned int m_nBuffers;
+        int m_errno;
+    };
 
-        struct V4L2Interface::buffer* buffers;
+    // The video device nodes, /dev/video0, 1, ... in order (capture devices or not).
+    static std::vector< std::string > nodes();
+
+    struct Size
+    {
+        uint32_t m_width = 0;
+        uint32_t m_height = 0;
+    };
+
+    // A frame interval: m_numerator / m_denominator seconds.
+    struct Interval
+    {
+        uint32_t m_numerator = 0;
+        uint32_t m_denominator = 0;
+    };
+
+    // A filled buffer, valid until release().
+    struct Frame
+    {
+        const uint8_t* m_data = nullptr;
+        std::size_t m_size = 0;
+        uint32_t m_index = 0;
+    };
+
+    explicit V4L2Camera( const std::string& a_device );
+    ~V4L2Camera();
+    V4L2Camera( const V4L2Camera& ) = delete;
+    V4L2Camera& operator=( const V4L2Camera& ) = delete;
+
+    // Whether a_device captures video (UVC cameras also have a metadata node, which does not).
+    static bool isCapture( const std::string& a_device );
+
+    const std::string& device() const;
+    const std::string& card() const;
+    const std::string& driver() const;
+    const std::string& busInfo() const;
+    // The USB serial number, from sysfs, or empty.
+    const std::string& serial() const;
+
+    std::vector< v4l2_fmtdesc > formats() const;
+    // The frame sizes of a format; stepwise ranges as the common sizes within them, and their ends.
+    std::vector< Size > sizes( uint32_t a_format ) const;
+    // The frame intervals of a format and size, shortest first; a range as its ends.
+    std::vector< Interval > intervals( uint32_t a_format, Size a_size ) const;
+
+    v4l2_pix_format format() const;
+    // The device takes the nearest format it has, and says which (only while not streaming).
+    v4l2_pix_format setFormat( uint32_t a_format, Size a_size );
+    // The current frame interval, or 0/0 when the device has none.
+    Interval interval() const;
+    void setInterval( Interval a_interval );
+
+    // The controls, classes included (their names), as VIDIOC_QUERY_EXT_CTRL gives them.
+    std::vector< v4l2_query_ext_ctrl > controls() const;
+    // A menu control's entries (some indices are skipped by the driver).
+    std::vector< v4l2_querymenu > menu( const v4l2_query_ext_ctrl& a_control ) const;
+    // Integer, boolean, menu and 64-bit controls.
+    int64_t control( const v4l2_query_ext_ctrl& a_control ) const;
+    void setControl( const v4l2_query_ext_ctrl& a_control, int64_t a_value );
+    std::string stringControl( const v4l2_query_ext_ctrl& a_control ) const;
+
+    void start( unsigned a_buffers );
+    void stop();
+    bool streaming() const;
+    // Whether a frame is ready within a_timeoutMs (also false on an error: dequeue() then says which).
+    bool wait( int a_timeoutMs ) const;
+    // The next filled buffer, or false when there is none yet.
+    bool dequeue( Frame& a_frame );
+    void release( const Frame& a_frame );
+
+private:
+    void request( unsigned long a_request, void* a_argument, const char* a_what ) const;
+
+    int m_fd = -1;
+    std::string m_device;
+    std::string m_card;
+    std::string m_driver;
+    std::string m_busInfo;
+    std::string m_serial;
+
+    struct Buffer
+    {
+        void* m_start = nullptr;
+        std::size_t m_length = 0;
+    };
+
+    std::vector< Buffer > m_buffers;
+    bool m_streaming = false;
 };
-
 
 #endif // V4L2CAMERA_H

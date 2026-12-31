@@ -29,12 +29,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <vector>
 #include "araviscapture.h"
 #include "v4l2capture.h"
+#ifdef SENSORINTERFACE_ASI
+#include "asicapture.h"
+#endif
 #include "sensorinterface.h"
+#include "cameraservice.h"
 #include <sepia/util/progargs.h>
-#include <sepia/comm/globalreceiver.h>
-#include <sepia/comm/observer.h>
-#include <sepia/comm/scom.h>
-#include <sepia/util/progargs.h>
+#include <sepia/comm2/receiver.h>
+#include <sepia/comm2/scopedmessagesender.h>
 
 using sepia::util::ProgArgs;
 
@@ -42,7 +44,6 @@ void catch_int( int ){
     signal(SIGINT, catch_int);
     std::cout << "Ctrl+C interrupted program" << std::endl;
     SensorInterface::terminateAll();
-    SensorInterface::joinAll();
 }
 
 void catch_broken_pipe( int ) {
@@ -60,7 +61,7 @@ int main( int argc, char *argv[] )
 
     ProgArgs::init( argc, argv );
 
-    ProgArgs::addOptionDefaults( "interface", &interface, "Interface to use, supported: \"V4L2\", \"ARAVIS\"" );
+    ProgArgs::addOptionDefaults( "interface", &interface, "Interface to use, supported: \"V4L2\", \"ARAVIS\", \"ASI\" (ASI and V4L2 open all their cameras without --cameras)" );
     ProgArgs::addOptionDefaults( "cameras", &cameras, "cameras" );
     ProgArgs::addOptionDefaults( "output_name", &output_name, "Output Group Name" );
 
@@ -68,16 +69,12 @@ int main( int argc, char *argv[] )
     {
         std::cout << "Using: " << output_name << std::endl;
     }
-    //sepia::comm::init( "SensorInterface" );
-    //sepia::comm::GlobalReceiver receiver;
-    //receiver.start();
-
     signal(SIGINT, catch_int);
     signal(SIGPIPE, catch_broken_pipe ); // SIG_IGN
 
     SensorInterface* capture = nullptr;
 
-    if( cameras < 1 )
+    if( cameras < 1 && interface != "ASI" && interface != "V4L2" )
     {
         ProgArgs::printHelp();
         return 1;
@@ -91,6 +88,12 @@ int main( int argc, char *argv[] )
     {
         capture = new AravisCapture( cameras );
     }
+#ifdef SENSORINTERFACE_ASI
+    else if( interface == "ASI" )
+    {
+        capture = new AsiCapture();
+    }
+#endif
     else
     {
         ProgArgs::printHelp();
@@ -100,18 +103,20 @@ int main( int argc, char *argv[] )
     if( capture )
     {
         capture->start();
-    }
-/*
-    while( !SensorInterface::isAllTerminated() )
-    {
-        bool handled = sepia::comm::ObserverBase::threadReceiver();
 
-        if( !handled )
+        // Messages to the capture are handled here, the frames are acquired in the capture's own threads.
+        // The timeout lets the loop notice Ctrl+C without messages.
+        sepia::comm2::ScopedMessageSender sender;
+        // The cameras' settings, generically (camera_msgs.proto), for every interface; before the receiver, which
+        // must not outlive it.
+        CameraService service( interface, capture->featureCameras() );
+        sepia::comm2::Receiver receiver( capture, 100 );
+        receiver.addObserver( &service );
+        while( !SensorInterface::isAllTerminated() && receiver.exec() )
         {
-            std::cerr << "SUBSCRIPTION_ERROR:" << std::endl;
         }
     }
-*/
+
     if( capture )
     {
         capture->join();

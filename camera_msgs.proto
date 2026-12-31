@@ -1,0 +1,165 @@
+syntax = "proto3";
+
+// Generic camera settings over SepiaComm, for every kind of camera SensorInterface opens (ZWO ASI, Aravis/GenICam,
+// ...). A camera describes each of its settings as a feature: a named value with a type, a range and a category,
+// like GenICam does, so a client can show and change them without knowing the camera.
+//
+// Requests carry a request_id, which the answer repeats; answers to others' requests (and reports nobody asked
+// for) arrive too, so a client keeps only its own or those for the camera it shows. Each SensorInterface answers
+// for its own cameras, so a client can talk to several at once (e.g. one with --interface ASI, one with ARAVIS).
+package camera_msgs;
+
+message RequestCameraList
+{
+    uint32 request_id = 1;
+}
+
+message CameraEntry
+{
+    // Unique among all SensorInterfaces: "<interface>:<camera>", e.g. "ASI:0" or "ARAVIS:1".
+    string camera = 1;
+    string name = 2;
+    string model = 3;
+    string serial_number = 4;
+    // "ASI", "ARAVIS", ...
+    string interface = 5;
+    // The SepiaStream its frames go to, and its image in each frame (cameras can share a stream).
+    string stream_name = 6;
+    uint32 image_index = 7;
+}
+
+// One answer per SensorInterface: the cameras of its interface.
+message CameraList
+{
+    uint32 request_id = 1;
+    string interface = 2;
+    repeated CameraEntry cameras = 3;
+}
+
+enum FeatureType
+{
+    INTEGER = 0;
+    FLOAT = 1;
+    BOOLEAN = 2;
+    // One of entries, by name in string_value.
+    ENUMERATION = 3;
+    // Executed by setting it; no value.
+    COMMAND = 4;
+    STRING = 5;
+}
+
+// Who the feature is for, as GenICam's visibility: clients show the beginner features by default.
+enum Visibility
+{
+    BEGINNER = 0;
+    EXPERT = 1;
+    GURU = 2;
+}
+
+message EnumEntry
+{
+    string name = 1;
+    string display_name = 2;
+}
+
+message Feature
+{
+    // The key used to set it.
+    string name = 1;
+    string display_name = 2;
+    string description = 3;
+    // For grouping, in the order the features come.
+    string category = 4;
+    FeatureType type = 5;
+    Visibility visibility = 6;
+    bool readable = 7;
+    bool writable = 8;
+    // False while it cannot be used now (e.g. depends on another setting); the value is then not valid.
+    bool available = 9;
+    // Changes by itself (temperature, counters, ...): included when only volatile features are requested.
+    bool is_volatile = 10;
+    // A boolean that is on only while the user holds it (e.g. a guide pulse).
+    bool momentary = 11;
+    // A change the user should confirm first (e.g. one that resets the camera's USB hub).
+    bool confirm = 12;
+
+    // The value, in the field of its type; string_value is an enumeration's entry name.
+    int64 int_value = 13;
+    double float_value = 14;
+    bool bool_value = 15;
+    string string_value = 16;
+
+    int64 int_min = 17;
+    int64 int_max = 18;
+    // 0 or 1: any value.
+    int64 int_increment = 19;
+    double float_min = 20;
+    double float_max = 21;
+    // 0: any value.
+    double float_increment = 22;
+    // Decimals to show; negative: automatic.
+    int32 float_precision = 23;
+    string unit = 24;
+    repeated EnumEntry entries = 25;
+
+    // The camera can set it by itself (ZWO's auto controls; GenICam uses separate *Auto features instead).
+    bool auto_available = 26;
+    bool is_auto = 27;
+
+    // The camera API's own number for the feature, for clients that offer that API (ZWO's ASI_CONTROL_TYPE for
+    // ZWO's controls); unset when it has none.
+    optional int32 native_id = 28;
+    // The value after a reset, when the camera gives one (ZWO's controls), in the field of the feature's type.
+    bool has_default = 29;
+    int64 int_default = 30;
+    double float_default = 31;
+    bool bool_default = 32;
+    string string_default = 33;
+}
+
+message RequestFeatures
+{
+    uint32 request_id = 1;
+    string camera = 2;
+    // Only the features that change by themselves, for polling; else all.
+    bool volatile_only = 3;
+}
+
+// The answer to RequestFeatures, SetFeature and SetFeatures; also sent with request_id 0 and complete when the
+// features changed by themselves (e.g. an exposure ended, or video stopped on an error).
+message Features
+{
+    uint32 request_id = 1;
+    string camera = 2;
+    // All features (replaces the list), or only some values (update those).
+    bool complete = 3;
+    repeated Feature features = 4;
+    // Empty, or why the request failed.
+    string error = 5;
+}
+
+// Answered with the complete Features, after the change (other features' ranges or availability can change too).
+message SetFeature
+{
+    uint32 request_id = 1;
+    string camera = 2;
+    string name = 3;
+    // The field of the feature's type; ignored for commands.
+    int64 int_value = 4;
+    double float_value = 5;
+    bool bool_value = 6;
+    string string_value = 7;
+    // Set the auto mode to is_auto (keeping the value), instead of setting the value.
+    bool set_auto = 8;
+    bool is_auto = 9;
+}
+
+// Several settings changed as one, e.g. an image's size and offsets: applied together (with one stop of the
+// acquisition, so no frame has only some of them), then answered with one complete Features. The settings'
+// request_id and camera are not used.
+message SetFeatures
+{
+    uint32 request_id = 1;
+    string camera = 2;
+    repeated SetFeature features = 3;
+}

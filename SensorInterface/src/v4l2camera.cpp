@@ -1,257 +1,515 @@
-/*
-Copyright (c) 2012-2015, Kai Hugo Hustoft Endresen <kai.endresen@gmail.com>
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-*/
-
 #include "v4l2camera.h"
-#include <libv4l2.h>
+#include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <iostream>
-#include <vector>
-#include <v4l2interface.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <fstream>
+#include <stdexcept>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/select.h>
+#include <unistd.h>
 
-V4L2Camera::V4L2Camera( std::string filename )
+namespace
 {
-    m_deviceName = filename;
+    // An ioctl, again when a signal interrupted it.
+    int xioctl( int a_fd, unsigned long a_request, void* a_argument )
+    {
+        int result;
+        do
+        {
+            result = ioctl( a_fd, a_request, a_argument );
+        } while( result == -1 && errno == EINTR );
+
+        return result;
+    }
+
+    std::string text( const uint8_t* a_bytes, std::size_t a_size )
+    {
+        return std::string( reinterpret_cast< const char* >( a_bytes ), strnlen( reinterpret_cast< const char* >( a_bytes ), a_size ) );
+    }
+
+    // The serial number of the USB device a video node belongs to (/sys/class/video4linux/videoN/device is its
+    // interface; the device is the folder above).
+    std::string usbSerial( const std::string& a_device )
+    {
+        const std::string node = a_device.substr( a_device.find_last_of( '/' ) + 1 );
+        char path[ PATH_MAX ];
+        if( !realpath( ( "/sys/class/video4linux/" + node + "/device" ).c_str(), path ) )
+        {
+            return {};
+        }
+
+        std::ifstream file( std::string( path ) + "/../serial" );
+        std::string serial;
+        std::getline( file, serial );
+        return serial;
+    }
+
+    // Common frame sizes, for devices that give a range of sizes.
+    const V4L2Camera::Size sm_commonSizes[] = { { 320, 240 }, { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 960 }, { 1280, 1024 }, { 1600, 1200 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
 }
 
+V4L2Camera::V4L2Camera( const std::string& a_device )
+    : m_device( a_device )
+{
+    m_fd = ::open( a_device.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC );
+    if( m_fd < 0 )
+    {
+        throw Error( a_device + ": " + std::strerror( errno ), errno );
+    }
 
+    v4l2_capability capability{};
+    try
+    {
+        request( VIDIOC_QUERYCAP, &capability, "VIDIOC_QUERYCAP" );
+    }
+    catch( ... )
+    {
+        ::close( m_fd );
+        throw;
+    }
+
+    const uint32_t caps = ( capability.capabilities & V4L2_CAP_DEVICE_CAPS ) ? capability.device_caps : capability.capabilities;
+    if( !( caps & V4L2_CAP_VIDEO_CAPTURE ) || !( caps & V4L2_CAP_STREAMING ) )
+    {
+        ::close( m_fd );
+        throw std::runtime_error( a_device + ": not a video capture device with streaming" );
+    }
+
+    m_card = text( capability.card, sizeof( capability.card ) );
+    m_driver = text( capability.driver, sizeof( capability.driver ) );
+    m_busInfo = text( capability.bus_info, sizeof( capability.bus_info ) );
+    m_serial = usbSerial( a_device );
+}
 
 V4L2Camera::~V4L2Camera()
 {
-    stopCapture();
-    close( m_fd );
-}
-
-
-int V4L2Camera::getFileDesc()
-{
-    return m_fd;
-}
-
-
-void V4L2Camera::open()
-{
-    V4L2Interface::open_device( m_fd, m_deviceName );
-    V4L2Interface::query_capabilities( m_fd, m_deviceName );
-    V4L2Interface::reset_cropcap( m_fd );
-}
-
-std::vector< v4l2_fmtdesc >& V4L2Camera::getFormats()
-{
-    if( m_formatList.size() == 0 )
+    try
     {
-        V4L2Interface::enum_formats( m_fd, m_formatList );
+        stop();
     }
-    return m_formatList;
-}
-
-
-std::vector< v4l2_frmsizeenum >& V4L2Camera::getFrameSizes( u_int32_t format )
-{
-    if( m_frameSizeList.count( format ) == 0 )
+    catch( ... )
     {
-        std::vector< v4l2_frmsizeenum > list;
-        V4L2Interface::enum_framesizes( m_fd, format, list );
-        m_frameSizeList[ format ] = list;
     }
 
-    return m_frameSizeList[ format ];
+    ::close( m_fd );
 }
 
-std::vector< v4l2_frmivalenum >& V4L2Camera::getFrameIntervals( u_int32_t format, u_int32_t width, u_int32_t height )
+std::vector< std::string > V4L2Camera::nodes()
 {
-    if( m_fpsList.count( format ) == 0 )
+    std::vector< int > numbers;
+    if( DIR* folder = opendir( "/dev" ) )
     {
-        std::map< std::pair< u_int32_t, u_int32_t >, std::vector< v4l2_frmivalenum > > temp;
-        m_fpsList[ format ] = temp;
-    }
-
-    if( m_fpsList[ format ].count( std::pair< u_int32_t, u_int32_t >( width, height ) ) == 0 )
-    {
-        std::vector< v4l2_frmivalenum > list;
-        V4L2Interface::enum_frameintervals( m_fd, format, width, height, list );
-        m_fpsList[ format ][ std::pair< u_int32_t, u_int32_t >( width, height ) ] = list;
-    }
-    return m_fpsList[ format ][ std::pair< u_int32_t, u_int32_t >( width, height ) ];
-}
-
-
-void V4L2Camera::setFormat( u_int32_t pixelformat, u_int32_t width, u_int32_t height )
-{
-    if( V4L2Interface::set_format( m_fd, pixelformat, width, height ) )
-    {
-        std::cout << "setting current format" << std::endl;
-        if( V4L2Interface::get_format( m_fd, m_completeFormat ) )
+        while( const dirent* entry = readdir( folder ) )
         {
-            std::cout << m_completeFormat.fmt.pix.width << " " << m_completeFormat.fmt.pix.height << " " << m_completeFormat.fmt.pix.pixelformat << std::endl;
+            int number = 0;
+            char rest = 0;
+            if( std::sscanf( entry->d_name, "video%d%c", &number, &rest ) == 1 )
+            {
+                numbers.push_back( number );
+            }
+        }
+
+        closedir( folder );
+    }
+
+    std::sort( numbers.begin(), numbers.end() );
+    std::vector< std::string > list;
+    for( const int number : numbers )
+    {
+        list.push_back( "/dev/video" + std::to_string( number ) );
+    }
+
+    return list;
+}
+
+bool V4L2Camera::isCapture( const std::string& a_device )
+{
+    const int fd = ::open( a_device.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC );
+    if( fd < 0 )
+    {
+        return false;
+    }
+
+    v4l2_capability capability{};
+    const bool ok = xioctl( fd, VIDIOC_QUERYCAP, &capability ) == 0;
+    ::close( fd );
+    const uint32_t caps = ( capability.capabilities & V4L2_CAP_DEVICE_CAPS ) ? capability.device_caps : capability.capabilities;
+    return ok && ( caps & V4L2_CAP_VIDEO_CAPTURE ) && ( caps & V4L2_CAP_STREAMING );
+}
+
+const std::string& V4L2Camera::device() const
+{
+    return m_device;
+}
+
+const std::string& V4L2Camera::card() const
+{
+    return m_card;
+}
+
+const std::string& V4L2Camera::driver() const
+{
+    return m_driver;
+}
+
+const std::string& V4L2Camera::busInfo() const
+{
+    return m_busInfo;
+}
+
+const std::string& V4L2Camera::serial() const
+{
+    return m_serial;
+}
+
+void V4L2Camera::request( unsigned long a_request, void* a_argument, const char* a_what ) const
+{
+    if( xioctl( m_fd, a_request, a_argument ) == -1 )
+    {
+        throw Error( std::string( a_what ) + ": " + std::strerror( errno ), errno );
+    }
+}
+
+std::vector< v4l2_fmtdesc > V4L2Camera::formats() const
+{
+    std::vector< v4l2_fmtdesc > list;
+    for( uint32_t index = 0;; index++ )
+    {
+        v4l2_fmtdesc format{};
+        format.index = index;
+        format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        if( xioctl( m_fd, VIDIOC_ENUM_FMT, &format ) == -1 )
+        {
+            break;
+        }
+
+        list.push_back( format );
+    }
+
+    return list;
+}
+
+std::vector< V4L2Camera::Size > V4L2Camera::sizes( uint32_t a_format ) const
+{
+    std::vector< Size > list;
+    for( uint32_t index = 0;; index++ )
+    {
+        v4l2_frmsizeenum size{};
+        size.index = index;
+        size.pixel_format = a_format;
+        if( xioctl( m_fd, VIDIOC_ENUM_FRAMESIZES, &size ) == -1 )
+        {
+            break;
+        }
+
+        if( size.type == V4L2_FRMSIZE_TYPE_DISCRETE )
+        {
+            list.push_back( { size.discrete.width, size.discrete.height } );
+            continue;
+        }
+
+        // A range: its ends, and the common sizes in it.
+        const v4l2_frmsize_stepwise& range = size.stepwise;
+        const auto fits = [ & ]( const Size& a_size )
+        {
+            return a_size.m_width >= range.min_width && a_size.m_width <= range.max_width && a_size.m_height >= range.min_height &&
+                   a_size.m_height <= range.max_height && ( range.step_width == 0 || ( a_size.m_width - range.min_width ) % range.step_width == 0 ) &&
+                   ( range.step_height == 0 || ( a_size.m_height - range.min_height ) % range.step_height == 0 );
+        };
+
+        list.push_back( { range.min_width, range.min_height } );
+        for( const Size& common : sm_commonSizes )
+        {
+            if( fits( common ) )
+            {
+                list.push_back( common );
+            }
+        }
+
+        list.push_back( { range.max_width, range.max_height } );
+        break;
+    }
+
+    return list;
+}
+
+std::vector< V4L2Camera::Interval > V4L2Camera::intervals( uint32_t a_format, Size a_size ) const
+{
+    std::vector< Interval > list;
+    for( uint32_t index = 0;; index++ )
+    {
+        v4l2_frmivalenum interval{};
+        interval.index = index;
+        interval.pixel_format = a_format;
+        interval.width = a_size.m_width;
+        interval.height = a_size.m_height;
+        if( xioctl( m_fd, VIDIOC_ENUM_FRAMEINTERVALS, &interval ) == -1 )
+        {
+            break;
+        }
+
+        if( interval.type == V4L2_FRMIVAL_TYPE_DISCRETE )
+        {
+            list.push_back( { interval.discrete.numerator, interval.discrete.denominator } );
+            continue;
+        }
+
+        list.push_back( { interval.stepwise.min.numerator, interval.stepwise.min.denominator } );
+        list.push_back( { interval.stepwise.max.numerator, interval.stepwise.max.denominator } );
+        break;
+    }
+
+    // Shortest (fastest) first.
+    std::stable_sort( list.begin(), list.end(), []( const Interval& a_a, const Interval& a_b )
+    { return uint64_t( a_a.m_numerator ) * a_b.m_denominator < uint64_t( a_b.m_numerator ) * a_a.m_denominator; } );
+    return list;
+}
+
+v4l2_pix_format V4L2Camera::format() const
+{
+    v4l2_format format{};
+    format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    request( VIDIOC_G_FMT, &format, "VIDIOC_G_FMT" );
+    return format.fmt.pix;
+}
+
+v4l2_pix_format V4L2Camera::setFormat( uint32_t a_format, Size a_size )
+{
+    v4l2_format format{};
+    format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    format.fmt.pix.pixelformat = a_format;
+    format.fmt.pix.width = a_size.m_width;
+    format.fmt.pix.height = a_size.m_height;
+    format.fmt.pix.field = V4L2_FIELD_NONE;
+    request( VIDIOC_S_FMT, &format, "VIDIOC_S_FMT" );
+    return format.fmt.pix;
+}
+
+V4L2Camera::Interval V4L2Camera::interval() const
+{
+    v4l2_streamparm parameters{};
+    parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    if( xioctl( m_fd, VIDIOC_G_PARM, &parameters ) == -1 || !( parameters.parm.capture.capability & V4L2_CAP_TIMEPERFRAME ) )
+    {
+        return {};
+    }
+
+    return { parameters.parm.capture.timeperframe.numerator, parameters.parm.capture.timeperframe.denominator };
+}
+
+void V4L2Camera::setInterval( Interval a_interval )
+{
+    v4l2_streamparm parameters{};
+    parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    parameters.parm.capture.timeperframe.numerator = a_interval.m_numerator;
+    parameters.parm.capture.timeperframe.denominator = a_interval.m_denominator;
+    request( VIDIOC_S_PARM, &parameters, "VIDIOC_S_PARM" );
+}
+
+std::vector< v4l2_query_ext_ctrl > V4L2Camera::controls() const
+{
+    std::vector< v4l2_query_ext_ctrl > list;
+    v4l2_query_ext_ctrl control{};
+    control.id = V4L2_CTRL_FLAG_NEXT_CTRL;
+    while( xioctl( m_fd, VIDIOC_QUERY_EXT_CTRL, &control ) == 0 )
+    {
+        list.push_back( control );
+        const uint32_t id = control.id;
+        control = v4l2_query_ext_ctrl{};
+        control.id = id | V4L2_CTRL_FLAG_NEXT_CTRL;
+    }
+
+    return list;
+}
+
+std::vector< v4l2_querymenu > V4L2Camera::menu( const v4l2_query_ext_ctrl& a_control ) const
+{
+    std::vector< v4l2_querymenu > list;
+    for( int64_t index = a_control.minimum; index <= a_control.maximum; index++ )
+    {
+        v4l2_querymenu entry{};
+        entry.id = a_control.id;
+        entry.index = static_cast< uint32_t >( index );
+        if( xioctl( m_fd, VIDIOC_QUERYMENU, &entry ) == 0 )
+        {
+            list.push_back( entry );
         }
     }
+
+    return list;
 }
 
-struct v4l2_format V4L2Camera::getCurrentFormat()
+int64_t V4L2Camera::control( const v4l2_query_ext_ctrl& a_control ) const
 {
-    return m_completeFormat;
+    v4l2_ext_control value{};
+    value.id = a_control.id;
+    v4l2_ext_controls controls{};
+    controls.which = V4L2_CTRL_WHICH_CUR_VAL;
+    controls.count = 1;
+    controls.controls = &value;
+    request( VIDIOC_G_EXT_CTRLS, &controls, a_control.name );
+    return a_control.type == V4L2_CTRL_TYPE_INTEGER64 ? value.value64 : value.value;
 }
 
-
-void V4L2Camera::init_mmap()
+void V4L2Camera::setControl( const v4l2_query_ext_ctrl& a_control, int64_t a_value )
 {
-    int count = 4;
-    V4L2Interface::request_buffers( m_fd, count );
-
-    buffers = (V4L2Interface::buffer*) calloc ( count, sizeof (*buffers) );
-
-    if (!buffers)
+    v4l2_ext_control value{};
+    value.id = a_control.id;
+    if( a_control.type == V4L2_CTRL_TYPE_INTEGER64 )
     {
-        fprintf (stderr, "Out of memory\n");
-        exit (EXIT_FAILURE);
+        value.value64 = a_value;
     }
-
-    for ( m_nBuffers = 0; m_nBuffers < count; ++m_nBuffers) {
-        struct v4l2_buffer buf;
-        V4L2Interface::query_buffer( m_fd, buf, m_nBuffers );
-        V4L2Interface::memory_map( m_fd, buf, buffers[ m_nBuffers ] );
-    }
-}
-
-void V4L2Camera::readyCapture()
-{
-    for ( unsigned int i = 0; i < m_nBuffers; ++i) {
-        V4L2Interface::queue_buffer( m_fd, i );
-    }
-}
-
-void V4L2Camera::startCapture()
-{
-    V4L2Interface::stream_on( m_fd );
-}
-
-void V4L2Camera::stopCapture()
-{
-    V4L2Interface::stream_off( m_fd );
-}
-
-
-bool V4L2Camera::readyFrame()
-{
-    int timeout = 2;
-    return V4L2Interface::wait_for_data( m_fd, timeout );
-}
-
-bool V4L2Camera::readFrame( unsigned char* data, unsigned int &size, struct timeval& timestamp )
-{
-    struct v4l2_buffer buf;//needed for memory mapping
-
-    bool retval;
-
-    retval = V4L2Interface::dequeue_buffer( m_fd, buf );
-    if( !retval ) return false;
-
-    memcpy( data, buffers[buf.index].start, buf.bytesused );
-    timestamp = buf.timestamp;
-
-    size = buf.bytesused;
-
-    retval = V4L2Interface::queue_buffer( m_fd, buf.index );
-    return retval;
-}
-
-
-void V4L2Camera::printFormatList()
-{
-    for( uint i = 0; i < getFormats().size(); i++ )
+    else
     {
-        std::cout << getFormats().at(i).description;
-        if( getFormats().at(i).flags & V4L2_FMT_FLAG_EMULATED
-          || getFormats().at(i).flags & V4L2_FMT_FLAG_COMPRESSED )
-        {
-            std::cout << " (";
+        value.value = static_cast< int32_t >( a_value );
+    }
 
-            if( getFormats().at(i).flags & V4L2_FMT_FLAG_EMULATED )
-            {
-                std::cout << " EMULATED ";
-            }
-            if( getFormats().at(i).flags & V4L2_FMT_FLAG_COMPRESSED )
-            {
-                std::cout << " COMPRESSED ";
-            }
-            std::cout << ")";
-        }
-        std::cout << std::endl;
+    v4l2_ext_controls controls{};
+    controls.which = V4L2_CTRL_WHICH_CUR_VAL;
+    controls.count = 1;
+    controls.controls = &value;
+    request( VIDIOC_S_EXT_CTRLS, &controls, a_control.name );
+}
 
-        u_int32_t pixel_format = getFormats().at( i ).pixelformat;
-        for( uint j = 0; j < getFrameSizes( pixel_format ).size(); j++ )
+std::string V4L2Camera::stringControl( const v4l2_query_ext_ctrl& a_control ) const
+{
+    std::vector< char > bytes( static_cast< std::size_t >( a_control.maximum ) + 1, 0 );
+    v4l2_ext_control value{};
+    value.id = a_control.id;
+    value.size = static_cast< uint32_t >( bytes.size() );
+    value.string = bytes.data();
+    v4l2_ext_controls controls{};
+    controls.which = V4L2_CTRL_WHICH_CUR_VAL;
+    controls.count = 1;
+    controls.controls = &value;
+    request( VIDIOC_G_EXT_CTRLS, &controls, a_control.name );
+    return std::string( bytes.data() );
+}
+
+void V4L2Camera::start( unsigned a_buffers )
+{
+    if( m_streaming )
+    {
+        return;
+    }
+
+    v4l2_requestbuffers buffers{};
+    buffers.count = a_buffers;
+    buffers.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    buffers.memory = V4L2_MEMORY_MMAP;
+    request( VIDIOC_REQBUFS, &buffers, "VIDIOC_REQBUFS" );
+    try
+    {
+        for( uint32_t i = 0; i < buffers.count; i++ )
         {
-            u_int32_t width = getFrameSizes( pixel_format ).at( j ).discrete.width;
-            u_int32_t height = getFrameSizes( pixel_format ).at( j ).discrete.height;
-            std::cout << width << "x" << height << ": ";
-            for( uint k = 0; k < getFrameIntervals( pixel_format, width, height ).size(); k++ )
+            v4l2_buffer buffer{};
+            buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            buffer.memory = V4L2_MEMORY_MMAP;
+            buffer.index = i;
+            request( VIDIOC_QUERYBUF, &buffer, "VIDIOC_QUERYBUF" );
+            void* start = mmap( nullptr, buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, buffer.m.offset );
+            if( start == MAP_FAILED )
             {
-                u_int32_t denominator = getFrameIntervals( pixel_format, width, height ).at( k ).discrete.denominator;
-                u_int32_t numerator = getFrameIntervals( pixel_format, width, height ).at( k ).discrete.numerator;
-                std::cout << denominator/numerator << ", ";
+                throw Error( std::string( "mmap: " ) + std::strerror( errno ), errno );
             }
-            std::cout << std::endl;
+
+            m_buffers.push_back( { start, buffer.length } );
+            request( VIDIOC_QBUF, &buffer, "VIDIOC_QBUF" );
         }
+
+        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        request( VIDIOC_STREAMON, &type, "VIDIOC_STREAMON" );
+        m_streaming = true;
+    }
+    catch( ... )
+    {
+        m_streaming = true;
+        stop();
+        throw;
     }
 }
 
-bool V4L2Camera::setAbsoluteExposure( int msec )
+void V4L2Camera::stop()
 {
-    return V4L2Interface::set_ctrl( m_fd, V4L2_CID_EXPOSURE_ABSOLUTE, msec );
+    if( !m_streaming )
+    {
+        return;
+    }
+
+    m_streaming = false;
+    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    xioctl( m_fd, VIDIOC_STREAMOFF, &type );
+    for( const Buffer& buffer : m_buffers )
+    {
+        munmap( buffer.m_start, buffer.m_length );
+    }
+
+    m_buffers.clear();
+    // Frees the buffers, so the format can change.
+    v4l2_requestbuffers buffers{};
+    buffers.count = 0;
+    buffers.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    buffers.memory = V4L2_MEMORY_MMAP;
+    xioctl( m_fd, VIDIOC_REQBUFS, &buffers );
 }
 
-bool V4L2Camera::getAbsoluteExposure( int& msec )
+bool V4L2Camera::streaming() const
 {
-    return V4L2Interface::get_ctrl( m_fd, V4L2_CID_EXPOSURE_ABSOLUTE, msec );
+    return m_streaming;
 }
 
-bool V4L2Camera::setPowerLineFrequencyTo50HZ()
+bool V4L2Camera::wait( int a_timeoutMs ) const
 {
-    return V4L2Interface::set_ctrl( m_fd, V4L2_CID_POWER_LINE_FREQUENCY, V4L2_CID_POWER_LINE_FREQUENCY_50HZ );
+    fd_set read;
+    FD_ZERO( &read );
+    FD_SET( m_fd, &read );
+    timeval timeout{ a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000 };
+    return select( m_fd + 1, &read, nullptr, nullptr, &timeout ) > 0;
 }
 
-bool V4L2Camera::setManualExposure()
+bool V4L2Camera::dequeue( Frame& a_frame )
 {
-    return V4L2Interface::set_ctrl( m_fd, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL );
+    if( !m_streaming )
+    {
+        return false;
+    }
+
+    v4l2_buffer buffer{};
+    buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    buffer.memory = V4L2_MEMORY_MMAP;
+    if( xioctl( m_fd, VIDIOC_DQBUF, &buffer ) == -1 )
+    {
+        if( errno == EAGAIN )
+        {
+            return false;
+        }
+
+        throw Error( std::string( "VIDIOC_DQBUF: " ) + std::strerror( errno ), errno );
+    }
+
+    // A buffer the device marked as broken is given back at once.
+    if( ( buffer.flags & V4L2_BUF_FLAG_ERROR ) || buffer.index >= m_buffers.size() )
+    {
+        xioctl( m_fd, VIDIOC_QBUF, &buffer );
+        return false;
+    }
+
+    a_frame.m_data = static_cast< const uint8_t* >( m_buffers[ buffer.index ].m_start );
+    a_frame.m_size = buffer.bytesused;
+    a_frame.m_index = buffer.index;
+    return true;
 }
 
-bool V4L2Camera::setAutoExposure()
+void V4L2Camera::release( const Frame& a_frame )
 {
-    return V4L2Interface::set_ctrl( m_fd, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO );
+    v4l2_buffer buffer{};
+    buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    buffer.memory = V4L2_MEMORY_MMAP;
+    buffer.index = a_frame.m_index;
+    request( VIDIOC_QBUF, &buffer, "VIDIOC_QBUF" );
 }
-
-bool V4L2Camera::setGain( int value )
-{
-    return V4L2Interface::set_ctrl( m_fd, V4L2_CID_GAIN, value );
-}
-
-bool V4L2Camera::getGain( int& value )
-{
-    return V4L2Interface::get_ctrl( m_fd, V4L2_CID_GAIN, value );
-}
-
