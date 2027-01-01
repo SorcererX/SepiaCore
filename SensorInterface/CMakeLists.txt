@@ -28,7 +28,6 @@ target_sources( ${PROJECT_NAME} PRIVATE
     defs/araviscapture.h
     defs/cameraservice.h
     defs/featurecamera.h
-    defs/pixelformat.h
     defs/sensorinterface.h )
 
 # V4L2 cameras (--interface V4L2): Linux only.

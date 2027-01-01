@@ -1,7 +1,7 @@
 #include <araviscamera.h>
 #include <araviscapture.h>
 #include <arv.h>
-#include "pixelformat.h"
+#include <sepia/pixelformat.h>
 #include <sepia/writer.h>
 
 #include <algorithm>
