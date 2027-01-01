@@ -203,6 +203,7 @@ public:
 
         rememberFormatLocked();
         m_writer = std::make_unique< sepia::Writer >( m_streamName, 1, room.first, room.second, 8 );
+        m_writer->setRemoveOnExit( true );
         // Started at once, like the other interfaces' cameras that stream on their own.
         m_acquiring = true;
     }
