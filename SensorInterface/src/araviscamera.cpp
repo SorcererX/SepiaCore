@@ -1,6 +1,7 @@
 #include <araviscamera.h>
 #include <algorithm>
 #include <arv.h>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -26,6 +27,22 @@ namespace
         }
 
         return false;
+    }
+
+    // The result of a call that reports errors in a_error: false if it failed. The error is always cleared, so the
+    // next call can be given a_error again (Aravis refuses an error that is already set, and the call is skipped).
+    // Not "call && !failed( error )": a false result would leave the error set.
+    bool holds( gboolean a_result, GError*& a_error )
+    {
+        return !failed( a_error ) && a_result;
+    }
+
+    // Aravis' device list is one for the process and not thread safe: updating it (getList) and opening a camera by
+    // its ID, which reads it, take turns.
+    std::mutex& deviceListMutex()
+    {
+        static std::mutex mutex;
+        return mutex;
     }
 
     std::string text( const char* a_text )
@@ -57,8 +74,8 @@ namespace
             for( const GSList* item = arv_gc_enumeration_get_entries( enumeration ); item; item = item->next )
             {
                 auto* entry = ARV_GC_FEATURE_NODE( item->data );
-                const bool implemented = arv_gc_feature_node_is_implemented( entry, &error ) && !failed( error );
-                const bool available = arv_gc_feature_node_is_available( entry, &error ) && !failed( error );
+                const bool implemented = holds( arv_gc_feature_node_is_implemented( entry, &error ), error );
+                const bool available = holds( arv_gc_feature_node_is_available( entry, &error ), error );
                 if( !implemented || !available || arv_gc_feature_node_get_visibility( entry ) == ARV_GC_VISIBILITY_INVISIBLE )
                 {
                     continue;
@@ -168,8 +185,8 @@ namespace
 
         GError* error = nullptr;
         auto* feature = ARV_GC_FEATURE_NODE( node );
-        const bool usable = arv_gc_feature_node_is_implemented( feature, &error ) && !failed( error ) &&
-                            arv_gc_feature_node_is_available( feature, &error ) && !failed( error );
+        const bool usable = holds( arv_gc_feature_node_is_implemented( feature, &error ), error ) &&
+                            holds( arv_gc_feature_node_is_available( feature, &error ), error );
         return usable ? ARV_GC_ENUMERATION( node ) : nullptr;
     }
 
@@ -197,7 +214,7 @@ namespace
 
         auto* feature = ARV_GC_FEATURE_NODE( node );
         GError* error = nullptr;
-        const bool implemented = arv_gc_feature_node_is_implemented( feature, &error ) && !failed( error );
+        const bool implemented = holds( arv_gc_feature_node_is_implemented( feature, &error ), error );
         if( !implemented || arv_gc_feature_node_get_visibility( feature ) == ARV_GC_VISIBILITY_INVISIBLE )
         {
             return;
@@ -241,7 +258,7 @@ namespace
         const ArvGcAccessMode access = arv_gc_feature_node_get_actual_access_mode( feature );
         out.set_readable( access == ARV_GC_ACCESS_MODE_RO || access == ARV_GC_ACCESS_MODE_RW );
         out.set_writable( access == ARV_GC_ACCESS_MODE_WO || access == ARV_GC_ACCESS_MODE_RW );
-        out.set_available( arv_gc_feature_node_is_available( feature, &error ) && !failed( error ) );
+        out.set_available( holds( arv_gc_feature_node_is_available( feature, &error ), error ) );
         // Only a cheap guess is possible: GenICam does not say which values change by themselves.
         const bool isNumber = ARV_IS_GC_INTEGER( node ) || ARV_IS_GC_FLOAT( node );
         bool isVolatile = isNumber && !ARV_IS_GC_ENUMERATION( node ) && out.readable() && !out.writable();
@@ -271,7 +288,11 @@ namespace
 AravisCamera::AravisCamera( const std::string& a_device )
 {
     GError* error = nullptr;
-    m_camera = arv_camera_new( a_device.c_str(), &error );
+    {
+        std::lock_guard< std::mutex > lock( deviceListMutex() );
+        m_camera = arv_camera_new( a_device.c_str(), &error );
+    }
+
     if( !ARV_IS_CAMERA( m_camera ) )
     {
         if( m_camera )
@@ -289,7 +310,37 @@ AravisCamera::~AravisCamera()
 {
     if( m_camera )
     {
+        if( m_lostHandler )
+        {
+            g_signal_handler_disconnect( arv_camera_get_device( m_camera ), m_lostHandler );
+        }
+
         g_object_unref( m_camera );
+    }
+}
+
+void AravisCamera::controlLost( void*, void* a_self )
+{
+    auto* self = static_cast< AravisCamera* >( a_self );
+    if( self->m_lost )
+    {
+        self->m_lost();
+    }
+}
+
+void AravisCamera::onControlLost( std::function< void() > a_lost )
+{
+    ArvDevice* device = arv_camera_get_device( m_camera );
+    if( m_lostHandler )
+    {
+        g_signal_handler_disconnect( device, m_lostHandler );
+        m_lostHandler = 0;
+    }
+
+    m_lost = std::move( a_lost );
+    if( m_lost )
+    {
+        m_lostHandler = g_signal_connect( device, "control-lost", G_CALLBACK( &AravisCamera::controlLost ), this );
     }
 }
 
@@ -454,6 +505,12 @@ bool AravisCamera::isLocked( const std::string& a_feature )
     return !failed( error ) && locked;
 }
 
+bool AravisCamera::isCommand( const std::string& a_feature )
+{
+    ArvGcNode* node = arv_gc_get_node( arv_device_get_genicam( arv_camera_get_device( m_camera ) ), a_feature.c_str() );
+    return node && ARV_IS_GC_COMMAND( node );
+}
+
 void AravisCamera::setFeature( const camera_msgs::SetFeature& a_msg )
 {
     ArvGcNode* node = arv_gc_get_node( arv_device_get_genicam( arv_camera_get_device( m_camera ) ), a_msg.name().c_str() );
@@ -549,6 +606,7 @@ void AravisCamera::disableUsbStream()
 
 std::vector< std::string > AravisCamera::getList()
 {
+    std::lock_guard< std::mutex > lock( deviceListMutex() );
     arv_update_device_list();
     std::vector< std::string > list;
     for( unsigned int id = 0; id < arv_get_n_devices(); id++ )

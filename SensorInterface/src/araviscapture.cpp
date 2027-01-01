@@ -27,6 +27,8 @@ namespace
     // Aravis' wait for a buffer, so the thread notices stop() and changes.
     // How often the camera's thread looks for a received image.
     constexpr std::chrono::milliseconds sm_popInterval{ 2 };
+    // How often a camera that was lost (unplugged) is looked for.
+    constexpr std::chrono::seconds sm_reconnectInterval{ 2 };
 
     // The pixel formats the stream can carry, as V4L2's fourccs. Unpacked 10 to 14 bit values are shifted to the
     // top of 16 bits, as ZWO's RAW16 and V4L2's 16 bit formats are, unless the camera's ShiftBits is off; packed
@@ -142,12 +144,7 @@ public:
             }
         }
 
-        if( arv_camera_is_gv_device( m_camera->handle() ) )
-        {
-            GError* error = nullptr;
-            arv_camera_gv_auto_packet_size( m_camera->handle(), &error );
-            g_clear_error( &error );
-        }
+        prepareCamera();
     }
 
     camera_msgs::CameraEntry entry() const override
@@ -164,6 +161,7 @@ public:
 
     void features( camera_msgs::Features& a_out, bool a_volatileOnly ) override
     {
+        std::lock_guard< std::mutex > control( m_controlMutex );
         camera_msgs::Feature video = captureFeature( "Video", "Video", "Acquires and publishes frames", camera_msgs::BOOLEAN, true );
         video.set_bool_value( m_acquiring );
         *a_out.add_features() = video;
@@ -191,6 +189,12 @@ public:
         shift.set_has_default( true );
         shift.set_bool_default( true );
         *a_out.add_features() = shift;
+        if( !m_camera )
+        {
+            // Disconnected: only the capture's own features, until it is back.
+            return;
+        }
+
         m_camera->addFeatures( a_out, a_volatileOnly,
                                []( camera_msgs::Feature& a_feature )
         {
@@ -220,6 +224,7 @@ public:
     {
         std::string error;
         {
+            std::lock_guard< std::mutex > control( m_controlMutex );
             std::unique_lock< std::mutex > lock = lockForChange();
             try
             {
@@ -249,6 +254,7 @@ public:
     {
         std::string error;
         {
+            std::lock_guard< std::mutex > control( m_controlMutex );
             std::unique_lock< std::mutex > lock = lockForChange();
             try
             {
@@ -307,6 +313,7 @@ public:
     // Starts the camera at SensorInterface's start, as before.
     void begin()
     {
+        std::lock_guard< std::mutex > control( m_controlMutex );
         std::unique_lock< std::mutex > lock = lockForChange();
         m_acquiring = true;
         resumeLocked();
@@ -314,6 +321,7 @@ public:
 
     void end()
     {
+        std::lock_guard< std::mutex > control( m_controlMutex );
         std::unique_lock< std::mutex > lock = lockForChange();
         m_acquiring = false;
         try
@@ -338,11 +346,23 @@ public:
         m_problem = a_problem;
     }
 
-    // The camera's thread: hands each received image to the capture.
+    // The camera's thread: hands each received image to the capture, and opens the camera again when it was lost.
     void run()
     {
         while( !m_capture->m_terminate )
         {
+            if( m_lost )
+            {
+                lose();
+                continue;
+            }
+
+            if( !m_connected )
+            {
+                waitAndReconnect();
+                continue;
+            }
+
             std::unique_lock< std::mutex > lock( m_mutex );
             if( m_waiting || !m_stream || !m_running )
             {
@@ -393,6 +413,8 @@ public:
     int m_maxHeight = 0;
     int m_maxBytes = 1;
     std::atomic_bool m_acquiring{ false };
+    // False from the camera's loss until it is open again; its image is then not waited for.
+    std::atomic_bool m_connected{ true };
     std::atomic< uint64_t > m_frames{ 0 };
     std::atomic< uint64_t > m_incomplete{ 0 };
     // 10 to 14 bit values at the top of 16 bits (else their own values).
@@ -402,6 +424,162 @@ public:
     std::thread m_thread;
 
 private:
+    // Called for a camera just opened.
+    void prepareCamera()
+    {
+        // Only noted here: Aravis calls it from its own threads, and the camera's thread does the rest.
+        m_camera->onControlLost( [ this ]
+                                 { m_lost = true; } );
+        if( arv_camera_is_gv_device( m_camera->handle() ) )
+        {
+            GError* error = nullptr;
+            arv_camera_gv_auto_packet_size( m_camera->handle(), &error );
+            g_clear_error( &error );
+        }
+    }
+
+    // The camera was lost: closes it, so it can be opened again when it is back.
+    void lose()
+    {
+        {
+            std::lock_guard< std::mutex > control( m_controlMutex );
+            std::unique_lock< std::mutex > lock = lockForChange();
+            m_lost = false;
+            m_connected = false;
+            m_running = false;
+            // Not stopped first: the camera does not answer. The stream goes before the camera it uses.
+            if( m_stream )
+            {
+                g_object_unref( m_stream );
+                m_stream = nullptr;
+            }
+
+            m_camera.reset();
+        }
+
+        setProblem( "disconnected; waiting for it to be connected again" );
+        // The frame being written no longer waits for this camera's image.
+        m_capture->publishIfComplete();
+        changed();
+    }
+
+    // Looks for the camera every sm_reconnectInterval, until it is back or the capture stops.
+    void waitAndReconnect()
+    {
+        const auto next = std::chrono::steady_clock::now() + sm_reconnectInterval;
+        while( !m_capture->m_terminate && std::chrono::steady_clock::now() < next )
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        }
+
+        if( m_capture->m_terminate )
+        {
+            return;
+        }
+
+        // The same camera: the device ID has its serial number.
+        const std::vector< std::string > devices = AravisCamera::getList();
+        if( std::find( devices.begin(), devices.end(), m_device ) == devices.end() )
+        {
+            return;
+        }
+
+        std::unique_ptr< AravisCamera > camera;
+        try
+        {
+            camera = std::make_unique< AravisCamera >( m_device );
+        }
+        catch( const std::exception& a_error )
+        {
+            setProblem( std::string( "disconnected; found again, but cannot open it yet: " ) + a_error.what() );
+            return;
+        }
+
+        std::string problem;
+        {
+            std::lock_guard< std::mutex > control( m_controlMutex );
+            std::unique_lock< std::mutex > lock = lockForChange();
+            m_camera = std::move( camera );
+            prepareCamera();
+            const std::string notRestored = restoreLocked();
+            if( !notRestored.empty() )
+            {
+                problem = "connected again; settings not restored: " + notRestored;
+            }
+
+            m_connected = true;
+            try
+            {
+                resumeLocked();
+            }
+            catch( const std::exception& a_error )
+            {
+                problem = std::string( "connected again, but cannot start: " ) + a_error.what();
+            }
+        }
+
+        std::cout << "ARAVIS camera " << m_index << ": " << m_device << " connected again" << std::endl;
+        setProblem( problem );
+        changed();
+    }
+
+    // Remembers a change, to set it again when the camera is reconnected (it may have lost power, and with it its
+    // settings). The latest value of each feature, in the order they were set; commands are not repeated.
+    void rememberLocked( const camera_msgs::SetFeature& a_msg )
+    {
+        if( m_camera->isCommand( a_msg.name() ) )
+        {
+            return;
+        }
+
+        const auto same = [ & ]( const camera_msgs::SetFeature& a_setting )
+        { return a_setting.name() == a_msg.name() && a_setting.set_auto() == a_msg.set_auto(); };
+        m_settings.erase( std::remove_if( m_settings.begin(), m_settings.end(), same ), m_settings.end() );
+        m_settings.push_back( a_msg );
+    }
+
+    // Sets the remembered changes on the camera just opened (not acquiring), retrying what it refuses after the
+    // rest, as setAll() does. The names of those it refused to the end, or empty.
+    std::string restoreLocked()
+    {
+        std::vector< const camera_msgs::SetFeature* > pending;
+        for( const camera_msgs::SetFeature& setting : m_settings )
+        {
+            pending.push_back( &setting );
+        }
+
+        while( !pending.empty() )
+        {
+            std::vector< const camera_msgs::SetFeature* > refused;
+            for( const camera_msgs::SetFeature* setting : pending )
+            {
+                try
+                {
+                    m_camera->setFeature( *setting );
+                }
+                catch( const std::exception& )
+                {
+                    refused.push_back( setting );
+                }
+            }
+
+            if( refused.size() == pending.size() )
+            {
+                break;
+            }
+
+            pending = std::move( refused );
+        }
+
+        std::string names;
+        for( const camera_msgs::SetFeature* setting : pending )
+        {
+            names += ( names.empty() ? "" : ", " ) + setting->name();
+        }
+
+        return names;
+    }
+
     // Takes the camera from its thread, which holds it while it waits for an image.
     std::unique_lock< std::mutex > lockForChange()
     {
@@ -437,6 +615,11 @@ private:
     // acquisition stopped, and the stream gets new buffers when the frame size changes.
     void setGenicamLocked( const camera_msgs::SetFeature& a_msg )
     {
+        if( !m_camera )
+        {
+            throw std::runtime_error( "the camera is disconnected" );
+        }
+
         if( m_running && m_camera->isLocked( a_msg.name() ) )
         {
             haltLocked();
@@ -457,6 +640,8 @@ private:
             haltLocked();
             m_camera->setFeature( a_msg );
         }
+
+        rememberLocked( a_msg );
 
         // New buffers for a new frame size.
         if( m_stream && m_camera->payload() != m_payload )
@@ -512,7 +697,7 @@ private:
     // Starts the acquisition again if the user wants it.
     void resumeLocked()
     {
-        if( !m_acquiring || m_running )
+        if( !m_acquiring || m_running || !m_connected )
         {
             return;
         }
@@ -526,6 +711,7 @@ private:
         m_running = true;
     }
 
+    std::mutex m_controlMutex;
     std::mutex m_mutex;
     std::atomic_bool m_waiting{ false };
     ArvStream* m_stream = nullptr;
@@ -534,6 +720,10 @@ private:
     bool m_running = false;
     std::mutex m_problemMutex;
     std::string m_problem;
+    // Set by Aravis (control-lost) when the camera is lost; the camera's thread then closes it.
+    std::atomic_bool m_lost{ false };
+    // The changes made to the camera, to set again when it is reconnected (see rememberLocked).
+    std::vector< camera_msgs::SetFeature > m_settings;
 };
 
 AravisCapture::AravisCapture( std::size_t a_cameras )
@@ -549,27 +739,45 @@ AravisCapture::~AravisCapture()
 
 void AravisCapture::start()
 {
-    const std::vector< std::string > devices = AravisCamera::getList();
-    for( const std::string& device : devices )
+    // Waits for a camera if none can be opened yet (e.g. not plugged in), until stop(). The stream is made for the
+    // cameras found now; a camera that is lost later is opened again when it is back (see Camera::run).
+    for( bool first = true; m_cameras.empty() && !m_terminate; first = false )
     {
-        std::cout << "ARAVIS: found " << device << std::endl;
-    }
-
-    for( std::size_t i = 0; i < devices.size() && m_cameras.size() < m_cameraCount; i++ )
-    {
-        try
+        if( !first )
         {
-            m_cameras.push_back( std::make_unique< Camera >( this, m_cameras.size(), devices[ i ] ) );
+            const auto next = std::chrono::steady_clock::now() + sm_reconnectInterval;
+            while( !m_terminate && std::chrono::steady_clock::now() < next )
+            {
+                std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+            }
         }
-        catch( const std::exception& a_error )
+
+        const std::vector< std::string > devices = AravisCamera::getList();
+        for( const std::string& device : devices )
         {
-            std::cerr << "ARAVIS: cannot open " << devices[ i ] << ": " << a_error.what() << std::endl;
+            std::cout << "ARAVIS: found " << device << std::endl;
+        }
+
+        for( std::size_t i = 0; i < devices.size() && m_cameras.size() < m_cameraCount; i++ )
+        {
+            try
+            {
+                m_cameras.push_back( std::make_unique< Camera >( this, m_cameras.size(), devices[ i ] ) );
+            }
+            catch( const std::exception& a_error )
+            {
+                std::cerr << "ARAVIS: cannot open " << devices[ i ] << ": " << a_error.what() << std::endl;
+            }
+        }
+
+        if( m_cameras.empty() && first )
+        {
+            std::cerr << "ARAVIS: no camera could be opened; waiting for one." << std::endl;
         }
     }
 
     if( m_cameras.empty() )
     {
-        std::cerr << "ARAVIS: no camera could be opened." << std::endl;
         return;
     }
 
@@ -745,7 +953,7 @@ bool AravisCapture::completeLocked() const
     bool any = false;
     for( std::size_t i = 0; i < m_cameras.size(); i++ )
     {
-        if( m_cameras[ i ]->m_acquiring && !m_delivered[ i ] )
+        if( m_cameras[ i ]->m_acquiring && m_cameras[ i ]->m_connected && !m_delivered[ i ] )
         {
             return false;
         }

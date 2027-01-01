@@ -57,6 +57,11 @@ public:
     void setFeature( const camera_msgs::SetFeature& a_msg );
     // Whether GenICam reports the feature as locked (e.g. size and pixel format during acquisition).
     bool isLocked( const std::string& a_feature );
+    // Whether the feature is a command (executed, not set to a value).
+    bool isCommand( const std::string& a_feature );
+    // a_lost is called when Aravis loses the camera (unplugged, or not answering): once, from one of Aravis'
+    // threads, so it should only take note. Replaces an earlier callback; none after the camera is destroyed.
+    void onControlLost( std::function< void() > a_lost );
     // USB3 Vision, Aravis 0.8 only: switches off the camera's stream interface. Aravis 0.8 cancels its USB transfers
     // before it does that when a stream is destroyed, which can leave part of a frame in the camera; its asynchronous
     // stream then never finds the start of a frame again (only incomplete frames until the camera is reset).
@@ -66,8 +71,12 @@ public:
     static std::vector< std::string > getList();
 
 private:
+    static void controlLost( void* a_device, void* a_self );
+
     ArvCamera* m_camera{ nullptr };
     int m_binning = 0;
+    std::function< void() > m_lost;
+    unsigned long m_lostHandler = 0;
 };
 
 #endif // ARAVISCAMERA_H
