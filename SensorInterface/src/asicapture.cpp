@@ -2,7 +2,7 @@
 #include <sepia/comm2/dispatcher.h>
 #include <sepia/comm2/scopedmessagesender.h>
 #include <sepia/writer.h>
-#include <linux/videodev2.h>
+#include "pixelformat.h"
 #include <sys/time.h>
 #include <algorithm>
 #include <chrono>

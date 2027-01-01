@@ -1,10 +1,9 @@
 project(Test)
-set(SEPIA_PREFIX /usr/local CACHE PATH "Install prefix of SepiaStream and SepiaComm")
 set( HEADER_FILES )
 
 aux_source_directory(src SRC_LIST)
-include_directories(${SEPIA_PREFIX}/include)
 include_directories(defs)
 add_executable(${PROJECT_NAME} ${SRC_LIST} ${HEADER_FILES})
-target_link_libraries( ${PROJECT_NAME} -L${SEPIA_PREFIX}/lib -lSepiaStream )
-target_link_libraries( ${PROJECT_NAME} -lrt -lz )
+target_link_libraries( ${PROJECT_NAME} Sepia::Stream )
+find_package( ZLIB REQUIRED )
+target_link_libraries( ${PROJECT_NAME} ZLIB::ZLIB )

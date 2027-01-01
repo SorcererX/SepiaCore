@@ -2,9 +2,6 @@
 #include <sepia/comm2/global.h>
 #include <sepia/comm2/receiver.h>
 #include <sepia/comm2/scopedmessagesender.h>
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
 #include <cerrno>
 #include <cstring>
 #include <random>
@@ -32,7 +29,14 @@ AsiClient::AsiClient()
 {
     std::random_device random;
     m_nextRequestId = random();
-    m_wakeFd = eventfd( 0, EFD_CLOEXEC | EFD_NONBLOCK );
+    // Bound and connected before the thread starts, so no wake is lost.
+    const std::string wakeAddress = "inproc://asiclient-wake";
+    m_wakeReceiver = std::make_unique< zmq::socket_t >( m_global->getContext(), zmq::socket_type::pull );
+    m_wakeReceiver->set( zmq::sockopt::linger, 0 );
+    m_wakeReceiver->bind( wakeAddress );
+    m_wakeSender = std::make_unique< zmq::socket_t >( m_global->getContext(), zmq::socket_type::push );
+    m_wakeSender->set( zmq::sockopt::linger, 0 );
+    m_wakeSender->connect( wakeAddress );
     m_thread = std::thread( &AsiClient::commThread, this );
     m_thread.detach();
 }
@@ -55,10 +59,11 @@ uint32_t AsiClient::nextRequestId()
 
 void AsiClient::wake()
 {
-    const uint64_t one = 1;
-    if( write( m_wakeFd, &one, sizeof( one ) ) < 0 )
+    // ZeroMQ's sockets may be used from several threads one at a time.
+    std::lock_guard< std::mutex > lock( m_sendMutex );
+    if( !m_wakeSender->send( zmq::message_t(), zmq::send_flags::dontwait ) )
     {
-        // The counter is full, so the thread is woken anyway.
+        // The thread has many wakes waiting already.
     }
 }
 
@@ -87,14 +92,22 @@ void AsiClient::commThread()
             receiver.exec();
         }
 
-        pollfd fds[ 2 ] = { { socketFd, POLLIN, 0 }, { m_wakeFd, POLLIN, 0 } };
-        if( poll( fds, 2, 100 ) > 0 && ( fds[ 1 ].revents & POLLIN ) )
+        // zmq_poll() waits on ZeroMQ's sockets and on the Receiver's descriptor (a socket on Windows) together.
+        zmq::pollitem_t items[ 2 ] = { { m_wakeReceiver->handle(), 0, ZMQ_POLLIN, 0 },
+                                       { nullptr, static_cast< zmq::fd_t >( socketFd ), ZMQ_POLLIN, 0 } };
+        try
         {
-            uint64_t count = 0;
-            if( read( m_wakeFd, &count, sizeof( count ) ) < 0 )
+            if( zmq::poll( items, socketFd != -1 ? 2 : 1, std::chrono::milliseconds( 100 ) ) > 0 && ( items[ 0 ].revents & ZMQ_POLLIN ) )
             {
-                // Nothing to read: another wake was already handled.
+                zmq::message_t wakeMessage;
+                while( m_wakeReceiver->recv( wakeMessage, zmq::recv_flags::dontwait ) )
+                {
+                }
             }
+        }
+        catch( const zmq::error_t& )
+        {
+            // Interrupted: the loop checks again.
         }
     }
 }

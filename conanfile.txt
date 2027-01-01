@@ -1,0 +1,45 @@
+# Dependencies for builds that do not use the system's packages (e.g. Windows), with SepiaComm's profiles:
+#   conan install . -pr:h <SepiaComm>/conan/mingw-w64-x86_64 -pr:b default --build=missing -of <build folder>
+#   cmake -S . -B <build folder> -DCMAKE_TOOLCHAIN_FILE=<build folder>/build/Release/generators/conan_toolchain.cmake
+[requires]
+protobuf/3.21.12
+zeromq/4.3.5
+cppzmq/4.10.0
+yaml-cpp/0.8.0
+flatbuffers/23.5.26
+aravis/0.8.33
+libjpeg-turbo/3.2.2
+opencv/4.12.0
+[tool_requires]
+protobuf/3.21.12
+[options]
+aravis/*:tools=False
+aravis/*:gst_plugin=False
+# OpenCV: only what SepiaCore uses (core, imgproc, calib3d and imgcodecs with JPEG and PNG).
+opencv/*:dnn=False
+opencv/*:gapi=False
+opencv/*:highgui=False
+opencv/*:ml=False
+opencv/*:objdetect=False
+opencv/*:photo=False
+opencv/*:stitching=False
+opencv/*:video=False
+opencv/*:videoio=False
+opencv/*:with_jpeg=libjpeg-turbo
+opencv/*:with_tiff=False
+opencv/*:with_webp=False
+opencv/*:with_openexr=False
+opencv/*:with_jpeg2000=False
+opencv/*:with_ffmpeg=False
+opencv/*:with_tesseract=False
+opencv/*:with_quirc=False
+opencv/*:with_protobuf=False
+opencv/*:with_flatbuffers=False
+opencv/*:with_eigen=False
+opencv/*:with_wayland=False
+opencv/*:with_msmf=False
+[generators]
+CMakeDeps
+CMakeToolchain
+[layout]
+cmake_layout

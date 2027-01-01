@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <zmq.hpp>
 
 namespace sepia::comm2
 {
@@ -148,7 +149,10 @@ private:
 
     std::mutex m_sendMutex;
     std::deque< std::function< void() > > m_outgoing;
-    int m_wakeFd = -1;
+    // Wakes the thread when there is something to send: an empty message from m_wakeSender (used under m_sendMutex)
+    // to the thread's m_wakeReceiver, which it polls together with the Receiver.
+    std::unique_ptr< zmq::socket_t > m_wakeSender;
+    std::unique_ptr< zmq::socket_t > m_wakeReceiver;
     std::thread m_thread;
 };
 

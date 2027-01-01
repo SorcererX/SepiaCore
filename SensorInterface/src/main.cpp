@@ -28,7 +28,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <string>
 #include <vector>
 #include "araviscapture.h"
+#ifdef SENSORINTERFACE_V4L2
 #include "v4l2capture.h"
+#endif
 #ifdef SENSORINTERFACE_ASI
 #include "asicapture.h"
 #endif
@@ -46,11 +48,13 @@ void catch_int( int ){
     SensorInterface::terminateAll();
 }
 
+#ifdef SIGPIPE
 void catch_broken_pipe( int ) {
     signal(SIGPIPE, catch_broken_pipe );
     std::cout << "GOT_SIGNAL: Broken Pipe" << std::endl;
     std::cout << "IGNORING..." << std::endl;
 }
+#endif
 
 int main( int argc, char *argv[] )
 {
@@ -70,7 +74,9 @@ int main( int argc, char *argv[] )
         std::cout << "Using: " << output_name << std::endl;
     }
     signal(SIGINT, catch_int);
+#ifdef SIGPIPE
     signal(SIGPIPE, catch_broken_pipe ); // SIG_IGN
+#endif
 
     SensorInterface* capture = nullptr;
 
@@ -80,14 +86,16 @@ int main( int argc, char *argv[] )
         return 1;
     }
 
-    if( interface == "V4L2" )
-    {
-        capture = new V4L2Capture( cameras );
-    }
-    else if( interface == "ARAVIS" )
+    if( interface == "ARAVIS" )
     {
         capture = new AravisCapture( cameras );
     }
+#ifdef SENSORINTERFACE_V4L2
+    else if( interface == "V4L2" )
+    {
+        capture = new V4L2Capture( cameras );
+    }
+#endif
 #ifdef SENSORINTERFACE_ASI
     else if( interface == "ASI" )
     {

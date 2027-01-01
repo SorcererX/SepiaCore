@@ -3,10 +3,6 @@ project(AsiClient)
 # libASICamera2.so with ZWO's ASI SDK API for the cameras SensorInterface opens (--interface ASI): programs written
 # for ZWO's SDK (e.g. through winebridge-zwo-asicamera2, a Wine ASICamera2.dll) then get frames from SepiaStream and
 # send commands over SepiaComm instead of opening the cameras. Needs ZWO's ASICamera2.h (ASI_SDK_DIR), not its library.
-find_package(Protobuf REQUIRED)
-find_package(Threads REQUIRED)
-find_package(yaml-cpp REQUIRED)
-set(SEPIA_PREFIX /usr/local CACHE PATH "Install prefix of SepiaStream and SepiaComm")
 set(ASI_SDK_DIR "" CACHE PATH "ZWO ASI SDK folder")
 find_path(ASI_INCLUDE_DIR ASICamera2.h HINTS ${ASI_SDK_DIR} ${ASI_SDK_DIR}/include)
 if(NOT ASI_INCLUDE_DIR)
@@ -22,26 +18,29 @@ add_library(${PROJECT_NAME} SHARED
     ${PROTO_SRCS}
     ${PROTO_HDRS})
 
-# Named like ZWO's library, so it can take its place; exports only ZWO's API (exports.map).
+# Named like ZWO's library, so it can take its place; exports only ZWO's API.
 set_target_properties(${PROJECT_NAME} PROPERTIES
     OUTPUT_NAME ASICamera2
     CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
-    LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+    VISIBILITY_INLINES_HIDDEN ON)
 target_include_directories(${PROJECT_NAME} PRIVATE
     defs
     ${CMAKE_CURRENT_BINARY_DIR}
-    ${ASI_INCLUDE_DIR}
-    ${SEPIA_PREFIX}/include
-    ${PROTOBUF_INCLUDE_DIRS})
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    -L${SEPIA_PREFIX}/lib -lSepiaComm -lSepiaStream -lzmq yaml-cpp
-    ${PROTOBUF_LIBRARIES}
-    Threads::Threads
-    -lrt
-    -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map
-    -Wl,--exclude-libs,ALL
-    -Wl,--no-undefined)
+    ${ASI_INCLUDE_DIR})
+target_link_libraries(${PROJECT_NAME} PRIVATE Sepia::Comm)
+if(WIN32)
+    # ASICamera2.dll, without the "lib" prefix; ZWO's header marks its functions __declspec(dllexport) with _WINDOWS,
+    # and then the DLL exports only those.
+    set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE _WINDOWS)
+    target_link_options(${PROJECT_NAME} PRIVATE -Wl,--exclude-libs,ALL -Wl,--no-undefined)
+else()
+    set_target_properties(${PROJECT_NAME} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+    target_link_options(${PROJECT_NAME} PRIVATE
+        -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map
+        -Wl,--exclude-libs,ALL
+        -Wl,--no-undefined)
+endif()
 
 # In its own folder: in lib/ it would hide ZWO's library from SensorInterface.
-install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib/asiclient)
+install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib/asiclient RUNTIME DESTINATION lib/asiclient)
