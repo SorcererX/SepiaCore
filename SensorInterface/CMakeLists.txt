@@ -16,7 +16,7 @@ include_directories(defs)
 
 add_executable(${PROJECT_NAME} ${PROTO_SRCS} ${PROTO_HDRS})
 
-target_link_libraries( ${PROJECT_NAME} PRIVATE Sepia::Comm aravis::aravis )
+target_link_libraries( ${PROJECT_NAME} PRIVATE Sepia::Comm Sepia::Stream aravis::aravis )
 
 target_sources( ${PROJECT_NAME} PRIVATE
     src/araviscamera.cpp

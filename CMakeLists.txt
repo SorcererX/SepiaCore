@@ -14,31 +14,13 @@ if(MINGW)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -static")
 endif()
 
-# SepiaStream and SepiaComm are installed as static libraries without CMake files: Sepia::Stream and Sepia::Comm add
-# their headers and the libraries they need.
-set(SEPIA_PREFIX /usr/local CACHE PATH "Install prefix of SepiaStream and SepiaComm")
-find_package(Threads REQUIRED)
-add_library(Sepia::Stream INTERFACE IMPORTED)
-target_include_directories(Sepia::Stream INTERFACE ${SEPIA_PREFIX}/include)
-target_link_libraries(Sepia::Stream INTERFACE ${SEPIA_PREFIX}/lib/libSepiaStream.a Threads::Threads)
-if(WIN32)
-    target_link_libraries(Sepia::Stream INTERFACE ws2_32)
-elseif(NOT APPLE)
-    target_link_libraries(Sepia::Stream INTERFACE rt)
-endif()
-
+# SepiaStream and SepiaComm's CMake package files give Sepia::Stream and Sepia::Comm. Installed elsewhere than
+# /usr/local: -DCMAKE_PREFIX_PATH=<their prefix>.
+find_package(SepiaStream REQUIRED)
+find_package(SepiaComm REQUIRED)
 find_package(Protobuf REQUIRED)
 # camera_msgs.proto is imported from its own folder: CMake's FindProtobuf does so by default, Conan's protobuf not.
 set(PROTOBUF_GENERATE_CPP_APPEND_PATH TRUE)
-find_package(cppzmq REQUIRED)
-find_package(yaml-cpp REQUIRED)
-find_package(flatbuffers CONFIG REQUIRED)
-add_library(Sepia::Comm INTERFACE IMPORTED)
-target_link_libraries(Sepia::Comm INTERFACE ${SEPIA_PREFIX}/lib/libSepiaComm.a cppzmq yaml-cpp::yaml-cpp protobuf::libprotobuf flatbuffers::flatbuffers Sepia::Stream)
-if(MINGW)
-    # ZeroMQ built with MinGW uses winpthread; as a link option, so the compiler adds it after ZeroMQ.
-    target_link_options(Sepia::Comm INTERFACE -pthread)
-endif()
 
 # OpenCV's own CMake files give OpenCV_LIBS, Conan's the opencv::opencv target.
 find_package(OpenCV REQUIRED)
@@ -53,5 +35,11 @@ add_subdirectory(SensorConverter)
 add_subdirectory(ImagePlayer)
 add_subdirectory(SensorRecorder)
 
-# The camera protocol, for programs outside SepiaCore that speak it (e.g. Cuttlefish).
+# The camera protocol, for programs outside SepiaCore that speak it (e.g. Cuttlefish): find_package(SepiaCore) gives
+# its path in SepiaCore_CAMERA_MSGS_PROTO.
 install(FILES camera_msgs.proto DESTINATION share/sepia)
+include(CMakePackageConfigHelpers)
+set(CAMERA_MSGS_PROTO_INSTALL share/sepia/camera_msgs.proto)
+configure_package_config_file(cmake/SepiaCoreConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/SepiaCoreConfig.cmake
+    INSTALL_DESTINATION lib/cmake/SepiaCore PATH_VARS CAMERA_MSGS_PROTO_INSTALL)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/SepiaCoreConfig.cmake DESTINATION lib/cmake/SepiaCore)

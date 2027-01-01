@@ -1,0 +1,5 @@
+# SepiaCore: find_package( SepiaCore ) gives SepiaCore_CAMERA_MSGS_PROTO, the camera protocol SensorInterface speaks.
+@PACKAGE_INIT@
+
+set_and_check( SepiaCore_CAMERA_MSGS_PROTO "@PACKAGE_CAMERA_MSGS_PROTO_INSTALL@" )
+check_required_components( SepiaCore )

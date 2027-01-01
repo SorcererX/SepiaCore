@@ -27,7 +27,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     defs
     ${CMAKE_CURRENT_BINARY_DIR}
     ${ASI_INCLUDE_DIR})
-target_link_libraries(${PROJECT_NAME} PRIVATE Sepia::Comm)
+target_link_libraries(${PROJECT_NAME} PRIVATE Sepia::Comm Sepia::Stream)
 if(WIN32)
     # ASICamera2.dll, without the "lib" prefix; ZWO's header marks its functions __declspec(dllexport) with _WINDOWS,
     # and then the DLL exports only those.
