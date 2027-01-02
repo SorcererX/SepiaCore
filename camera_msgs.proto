@@ -79,6 +79,12 @@ enum FeatureRole
     SENSOR_TEMPERATURE = 10;
     // The pixels combined in each direction: a number, or an enumeration whose entry names are numbers.
     BINNING = 11;
+
+    // Guide pulses (ST4): momentary booleans, moving the mount at its guide rate while on.
+    GUIDE_NORTH = 12;
+    GUIDE_SOUTH = 13;
+    GUIDE_EAST = 14;
+    GUIDE_WEST = 15;
 }
 
 message EnumEntry

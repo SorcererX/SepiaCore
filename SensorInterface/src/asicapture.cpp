@@ -480,11 +480,14 @@ public:
         if( info.ST4Port == ASI_TRUE )
         {
             static const char* const names[] = { "Guide north", "Guide south", "Guide east", "Guide west" };
+            static const camera_msgs::FeatureRole roles[] = { camera_msgs::GUIDE_NORTH, camera_msgs::GUIDE_SOUTH, camera_msgs::GUIDE_EAST,
+                                                              camera_msgs::GUIDE_WEST };
             for( int direction = 0; direction < 4; direction++ )
             {
                 camera_msgs::Feature guide = feature( sm_guides[ direction ], names[ direction ], "Guides while held (ST4 port)", "Guiding",
                                                       camera_msgs::BOOLEAN, true );
                 guide.set_momentary( true );
+                guide.set_role( roles[ direction ] );
                 *a_out.add_features() = guide;
             }
         }
