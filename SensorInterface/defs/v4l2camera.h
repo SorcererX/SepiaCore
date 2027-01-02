@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <linux/videodev2.h>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -114,6 +115,27 @@ private:
     std::string m_serial;
     // The controls whose values are negated (their direction is the other way than V4L2's on this camera).
     std::set< uint32_t > m_reversed;
+
+    // The controls that move in coarser steps than they say, and how they are sent.
+    struct Step
+    {
+        int64_t m_step;
+        int64_t m_maximum;
+        int64_t m_sendOffset;
+    };
+
+    std::map< uint32_t, Step > m_stepped;
+    // The controls that take only some values (ascending).
+    std::map< uint32_t, std::vector< int64_t > > m_listed;
+
+    // The controls that are automatic unless another control (m_on) has a value: inactive otherwise.
+    struct Dependency
+    {
+        uint32_t m_on;
+        int64_t m_value;
+    };
+
+    std::map< uint32_t, Dependency > m_dependent;
 
     struct Buffer
     {

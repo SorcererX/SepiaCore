@@ -62,6 +62,52 @@ namespace
         { "046d:0821", V4L2_CID_PAN_ABSOLUTE },
     };
 
+    // Controls that move in coarser steps than they say. Clients see multiples of m_step from the minimum, up to
+    // m_maximum; a value is sent as m_sendOffset more (except the minimum), for cameras that read back the step
+    // below what they were sent.
+    struct Stepped
+    {
+        const char* m_usbId;
+        uint32_t m_control;
+        int64_t m_step;
+        int64_t m_maximum;
+        int64_t m_sendOffset;
+    };
+
+    const Stepped sm_stepped[] = {
+        // Logitech Group: its focus moves in fours while it says step 1; sent 1 to 4 it reads 0, 5 to 8 it reads 4.
+        { "046d:0858", V4L2_CID_FOCUS_ABSOLUTE, 4, 252, 1 },
+    };
+
+    // Controls that take only some values while they say step 1: a value set goes to the next of them in the
+    // direction of the change (so stepping by one moves), or to the nearest when the direction is unknown.
+    struct Listed
+    {
+        const char* m_usbId;
+        uint32_t m_control;
+        std::vector< int64_t > m_values;
+    };
+
+    const Listed sm_listed[] = {
+        // Logitech Group: its exposure time (100 µs) in about doubling steps, anything else going to a neighbour.
+        { "046d:0858", V4L2_CID_EXPOSURE_ABSOLUTE, { 3, 9, 19, 38, 77, 156, 312, 624, 1250, 2047 } },
+    };
+
+    // Controls the camera sets itself unless another control has a value, without saying so: they are marked
+    // inactive otherwise.
+    struct Dependent
+    {
+        const char* m_usbId;
+        uint32_t m_control;
+        uint32_t m_on;
+        int64_t m_value;
+    };
+
+    const Dependent sm_dependent[] = {
+        // Logitech C910: its gain is automatic unless the exposure is manual.
+        { "046d:0821", V4L2_CID_GAIN, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL },
+    };
+
     // Common frame sizes, for devices that give a range of sizes.
     const V4L2Camera::Size sm_commonSizes[] = { { 320, 240 }, { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 960 }, { 1280, 1024 }, { 1600, 1200 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
 }
@@ -103,6 +149,30 @@ V4L2Camera::V4L2Camera( const std::string& a_device )
         if( usbId == reversed.m_usbId )
         {
             m_reversed.insert( reversed.m_control );
+        }
+    }
+
+    for( const Stepped& stepped : sm_stepped )
+    {
+        if( usbId == stepped.m_usbId )
+        {
+            m_stepped[ stepped.m_control ] = { stepped.m_step, stepped.m_maximum, stepped.m_sendOffset };
+        }
+    }
+
+    for( const Listed& listed : sm_listed )
+    {
+        if( usbId == listed.m_usbId )
+        {
+            m_listed[ listed.m_control ] = listed.m_values;
+        }
+    }
+
+    for( const Dependent& dependent : sm_dependent )
+    {
+        if( usbId == dependent.m_usbId )
+        {
+            m_dependent[ dependent.m_control ] = { dependent.m_on, dependent.m_value };
         }
     }
 }
@@ -348,6 +418,28 @@ std::vector< v4l2_query_ext_ctrl > V4L2Camera::controls() const
             control.default_value = -control.default_value;
         }
 
+        const auto stepped = m_stepped.find( control.id );
+        if( stepped != m_stepped.end() )
+        {
+            control.step = static_cast< uint64_t >( stepped->second.m_step );
+            control.maximum = std::min< int64_t >( control.maximum, stepped->second.m_maximum );
+        }
+
+        const auto dependent = m_dependent.find( control.id );
+        if( dependent != m_dependent.end() )
+        {
+            v4l2_ext_control on{};
+            on.id = dependent->second.m_on;
+            v4l2_ext_controls controls{};
+            controls.which = V4L2_CTRL_WHICH_CUR_VAL;
+            controls.count = 1;
+            controls.controls = &on;
+            if( xioctl( m_fd, VIDIOC_G_EXT_CTRLS, &controls ) == 0 && on.value != dependent->second.m_value )
+            {
+                control.flags |= V4L2_CTRL_FLAG_INACTIVE;
+            }
+        }
+
         list.push_back( control );
         const uint32_t id = control.id;
         control = v4l2_query_ext_ctrl{};
@@ -389,6 +481,51 @@ int64_t V4L2Camera::control( const v4l2_query_ext_ctrl& a_control ) const
 
 void V4L2Camera::setControl( const v4l2_query_ext_ctrl& a_control, int64_t a_value )
 {
+    const auto listed = m_listed.find( a_control.id );
+    if( listed != m_listed.end() && !listed->second.empty() )
+    {
+        // The next value it takes in the direction of the change, else the nearest.
+        const std::vector< int64_t >& values = listed->second;
+        int64_t current = a_value;
+        try
+        {
+            current = control( a_control );
+        }
+        catch( const Error& )
+        {
+        }
+
+        const auto above = std::lower_bound( values.begin(), values.end(), a_value );
+        if( above == values.end() )
+        {
+            a_value = values.back();
+        }
+        else if( *above != a_value && above != values.begin() )
+        {
+            const int64_t up = *above;
+            const int64_t down = *( above - 1 );
+            a_value = a_value > current ? up : a_value < current ? down : ( up - a_value <= a_value - down ? up : down );
+        }
+        else
+        {
+            a_value = *above;
+        }
+    }
+
+    const auto stepped = m_stepped.find( a_control.id );
+    if( stepped != m_stepped.end() )
+    {
+        // The nearest step, sent as the camera wants it.
+        const Step& step = stepped->second;
+        const int64_t minimum = a_control.minimum;
+        const int64_t maximum = std::min< int64_t >( a_control.maximum, step.m_maximum );
+        a_value = std::clamp( minimum + ( a_value - minimum + step.m_step / 2 ) / step.m_step * step.m_step, minimum, maximum );
+        if( a_value != minimum )
+        {
+            a_value += step.m_sendOffset;
+        }
+    }
+
     if( m_reversed.count( a_control.id ) )
     {
         a_value = -a_value;
