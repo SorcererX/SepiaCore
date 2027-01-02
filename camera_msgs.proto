@@ -92,6 +92,11 @@ enum FeatureRole
     TARGET_TEMPERATURE = 17;
     COOLER_POWER = 18;
     DEW_HEATER = 19;
+
+    // Focus: the lens's position (greater: closer to the camera, V4L2's direction) and its continuous autofocus
+    // (boolean).
+    FOCUS_POSITION = 20;
+    FOCUS_AUTO = 21;
 }
 
 message EnumEntry

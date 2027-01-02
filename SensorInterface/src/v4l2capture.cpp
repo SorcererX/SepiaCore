@@ -87,7 +87,7 @@ namespace
     }
 
     // A feature name from a control's ("Exposure Time, Absolute": "ExposureTimeAbsolute").
-    // The role of a pan, tilt or zoom control, for clients' pads, or of one for captures' metadata.
+    // The role of a pan, tilt, zoom or focus control, for clients' own controls, or of one for captures' metadata.
     camera_msgs::FeatureRole roleOf( uint32_t a_id )
     {
         switch( a_id )
@@ -108,6 +108,10 @@ namespace
                 return camera_msgs::EXPOSURE_TIME;
             case V4L2_CID_GAIN:
                 return camera_msgs::GAIN;
+            case V4L2_CID_FOCUS_ABSOLUTE:
+                return camera_msgs::FOCUS_POSITION;
+            case V4L2_CID_FOCUS_AUTO:
+                return camera_msgs::FOCUS_AUTO;
             default:
                 return camera_msgs::NO_ROLE;
         }
