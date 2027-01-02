@@ -56,6 +56,31 @@ enum Visibility
     GURU = 2;
 }
 
+// What a feature does, for clients that give it its own control (a pan, tilt and zoom pad); NO_ROLE for most.
+enum FeatureRole
+{
+    NO_ROLE = 0;
+    // Turns at a speed while set, until set to 0 (negative: left or down).
+    PAN_SPEED = 1;
+    TILT_SPEED = 2;
+    ZOOM_SPEED = 3;
+    // The position (greater: right, up or closer).
+    PAN_POSITION = 4;
+    TILT_POSITION = 5;
+    ZOOM_POSITION = 6;
+
+    // For the metadata of captures (FITS, SER). The exposure time is in its unit: s, ms, µs (or us) or ns, possibly
+    // after a multiplier ("× 100 µs": V4L2's).
+    EXPOSURE_TIME = 7;
+    GAIN = 8;
+    // The black level (offset).
+    OFFSET = 9;
+    // In °C.
+    SENSOR_TEMPERATURE = 10;
+    // The pixels combined in each direction: a number, or an enumeration whose entry names are numbers.
+    BINNING = 11;
+}
+
 message EnumEntry
 {
     string name = 1;
@@ -115,6 +140,8 @@ message Feature
     double float_default = 31;
     bool bool_default = 32;
     string string_default = 33;
+
+    FeatureRole role = 34;
 }
 
 message RequestFeatures

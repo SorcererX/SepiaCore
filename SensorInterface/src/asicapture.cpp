@@ -252,6 +252,24 @@ namespace
         }
     }
 
+    // The roles of ZWO's controls that captures record.
+    camera_msgs::FeatureRole controlRole( int a_type )
+    {
+        switch( a_type )
+        {
+            case ASI_EXPOSURE:
+                return camera_msgs::EXPOSURE_TIME;
+            case ASI_GAIN:
+                return camera_msgs::GAIN;
+            case ASI_OFFSET:
+                return camera_msgs::OFFSET;
+            case ASI_TEMPERATURE:
+                return camera_msgs::SENSOR_TEMPERATURE;
+            default:
+                return camera_msgs::NO_ROLE;
+        }
+    }
+
     const char* controlUnit( int a_type )
     {
         switch( a_type )
@@ -373,6 +391,7 @@ public:
                                          sensorHeight - format.m_height, 2, "px" );
         camera_msgs::Feature binning = feature( "Binning", "Binning", "Pixels combined in each direction", "Image format",
                                                 camera_msgs::ENUMERATION, true );
+        binning.set_role( camera_msgs::BINNING );
         for( const int supported : info.SupportedBins )
         {
             if( supported == 0 )
@@ -412,6 +431,7 @@ public:
             control.set_auto_available( caps.IsAutoSupported == ASI_TRUE );
             control.set_is_auto( isAuto == ASI_TRUE );
             control.set_unit( controlUnit( type ) );
+            control.set_role( controlRole( type ) );
             // For ZWO's API (AsiClient): its control type and default.
             control.set_native_id( type );
             control.set_has_default( true );

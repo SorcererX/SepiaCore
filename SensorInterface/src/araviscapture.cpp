@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -201,6 +202,19 @@ public:
             if( sm_hidden.count( a_feature.name() ) )
             {
                 return false;
+            }
+
+            // The standard features captures record: SFNC's names, and older cameras' *Abs and *Raw ones (a camera
+            // with both gives both the role; clients take the first).
+            static const std::map< std::string, camera_msgs::FeatureRole > sm_roles = {
+                { "ExposureTime", camera_msgs::EXPOSURE_TIME }, { "ExposureTimeAbs", camera_msgs::EXPOSURE_TIME },
+                { "Gain", camera_msgs::GAIN }, { "GainRaw", camera_msgs::GAIN },
+                { "BlackLevel", camera_msgs::OFFSET }, { "BlackLevelRaw", camera_msgs::OFFSET },
+                { "DeviceTemperature", camera_msgs::SENSOR_TEMPERATURE }, { "SensorTemperature", camera_msgs::SENSOR_TEMPERATURE },
+                { "BinningHorizontal", camera_msgs::BINNING } };
+            if( const auto role = sm_roles.find( a_feature.name() ); role != sm_roles.end() )
+            {
+                a_feature.set_role( role->second );
             }
 
             if( a_feature.name() == "PixelFormat" )

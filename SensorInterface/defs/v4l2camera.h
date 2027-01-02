@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <linux/videodev2.h>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -111,6 +112,8 @@ private:
     std::string m_driver;
     std::string m_busInfo;
     std::string m_serial;
+    // The controls whose values are negated (their direction is the other way than V4L2's on this camera).
+    std::set< uint32_t > m_reversed;
 
     struct Buffer
     {

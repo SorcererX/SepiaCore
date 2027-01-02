@@ -32,9 +32,9 @@ namespace
         return std::string( reinterpret_cast< const char* >( a_bytes ), strnlen( reinterpret_cast< const char* >( a_bytes ), a_size ) );
     }
 
-    // The serial number of the USB device a video node belongs to (/sys/class/video4linux/videoN/device is its
-    // interface; the device is the folder above).
-    std::string usbSerial( const std::string& a_device )
+    // An attribute of the USB device a video node belongs to, such as its serial (/sys/class/video4linux/videoN/device
+    // is its interface; the device is the folder above), or empty.
+    std::string usbAttribute( const std::string& a_device, const char* a_name )
     {
         const std::string node = a_device.substr( a_device.find_last_of( '/' ) + 1 );
         char path[ PATH_MAX ];
@@ -43,11 +43,24 @@ namespace
             return {};
         }
 
-        std::ifstream file( std::string( path ) + "/../serial" );
-        std::string serial;
-        std::getline( file, serial );
-        return serial;
+        std::ifstream file( std::string( path ) + "/../" + a_name );
+        std::string value;
+        std::getline( file, value );
+        return value;
     }
+
+    // Cameras whose controls go the other way than V4L2 says (by USB vendor:product): their values are negated,
+    // so clients see V4L2's direction.
+    struct Reversed
+    {
+        const char* m_usbId;
+        uint32_t m_control;
+    };
+
+    const Reversed sm_reversed[] = {
+        // Logitech C910: its digital pan moves the view left for greater values (V4L2: right); its tilt is right.
+        { "046d:0821", V4L2_CID_PAN_ABSOLUTE },
+    };
 
     // Common frame sizes, for devices that give a range of sizes.
     const V4L2Camera::Size sm_commonSizes[] = { { 320, 240 }, { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 960 }, { 1280, 1024 }, { 1600, 1200 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
@@ -83,7 +96,15 @@ V4L2Camera::V4L2Camera( const std::string& a_device )
     m_card = text( capability.card, sizeof( capability.card ) );
     m_driver = text( capability.driver, sizeof( capability.driver ) );
     m_busInfo = text( capability.bus_info, sizeof( capability.bus_info ) );
-    m_serial = usbSerial( a_device );
+    m_serial = usbAttribute( a_device, "serial" );
+    const std::string usbId = usbAttribute( a_device, "idVendor" ) + ":" + usbAttribute( a_device, "idProduct" );
+    for( const Reversed& reversed : sm_reversed )
+    {
+        if( usbId == reversed.m_usbId )
+        {
+            m_reversed.insert( reversed.m_control );
+        }
+    }
 }
 
 V4L2Camera::~V4L2Camera()
@@ -318,6 +339,15 @@ std::vector< v4l2_query_ext_ctrl > V4L2Camera::controls() const
     control.id = V4L2_CTRL_FLAG_NEXT_CTRL;
     while( xioctl( m_fd, VIDIOC_QUERY_EXT_CTRL, &control ) == 0 )
     {
+        if( m_reversed.count( control.id ) )
+        {
+            // The range as the negated values see it.
+            const int64_t minimum = control.minimum;
+            control.minimum = -control.maximum;
+            control.maximum = -minimum;
+            control.default_value = -control.default_value;
+        }
+
         list.push_back( control );
         const uint32_t id = control.id;
         control = v4l2_query_ext_ctrl{};
@@ -353,11 +383,17 @@ int64_t V4L2Camera::control( const v4l2_query_ext_ctrl& a_control ) const
     controls.count = 1;
     controls.controls = &value;
     request( VIDIOC_G_EXT_CTRLS, &controls, a_control.name );
-    return a_control.type == V4L2_CTRL_TYPE_INTEGER64 ? value.value64 : value.value;
+    const int64_t result = a_control.type == V4L2_CTRL_TYPE_INTEGER64 ? value.value64 : value.value;
+    return m_reversed.count( a_control.id ) ? -result : result;
 }
 
 void V4L2Camera::setControl( const v4l2_query_ext_ctrl& a_control, int64_t a_value )
 {
+    if( m_reversed.count( a_control.id ) )
+    {
+        a_value = -a_value;
+    }
+
     v4l2_ext_control value{};
     value.id = a_control.id;
     if( a_control.type == V4L2_CTRL_TYPE_INTEGER64 )

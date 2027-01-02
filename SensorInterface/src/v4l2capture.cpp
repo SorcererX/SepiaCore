@@ -87,6 +87,32 @@ namespace
     }
 
     // A feature name from a control's ("Exposure Time, Absolute": "ExposureTimeAbsolute").
+    // The role of a pan, tilt or zoom control, for clients' pads, or of one for captures' metadata.
+    camera_msgs::FeatureRole roleOf( uint32_t a_id )
+    {
+        switch( a_id )
+        {
+            case V4L2_CID_PAN_SPEED:
+                return camera_msgs::PAN_SPEED;
+            case V4L2_CID_TILT_SPEED:
+                return camera_msgs::TILT_SPEED;
+            case V4L2_CID_ZOOM_CONTINUOUS:
+                return camera_msgs::ZOOM_SPEED;
+            case V4L2_CID_PAN_ABSOLUTE:
+                return camera_msgs::PAN_POSITION;
+            case V4L2_CID_TILT_ABSOLUTE:
+                return camera_msgs::TILT_POSITION;
+            case V4L2_CID_ZOOM_ABSOLUTE:
+                return camera_msgs::ZOOM_POSITION;
+            case V4L2_CID_EXPOSURE_ABSOLUTE:
+                return camera_msgs::EXPOSURE_TIME;
+            case V4L2_CID_GAIN:
+                return camera_msgs::GAIN;
+            default:
+                return camera_msgs::NO_ROLE;
+        }
+    }
+
     std::string featureName( const char* a_name )
     {
         std::string name;
@@ -661,6 +687,13 @@ private:
         camera_msgs::Feature out = feature( featureName( control.name ), control.name, "", category != m_classes.end() ? category->second : "Controls",
                                             type, writable );
         out.set_native_id( static_cast< int32_t >( control.id ) );
+        out.set_role( roleOf( control.id ) );
+        if( control.id == V4L2_CID_EXPOSURE_ABSOLUTE )
+        {
+            // V4L2's unit for it.
+            out.set_unit( "× 100 µs" );
+        }
+
         out.set_available( !( control.flags & V4L2_CTRL_FLAG_INACTIVE ) );
         // Automatic modes change others (gain, exposure time) and other programs (v4l2-ctl) can set any: all are
         // read again with the volatile features.
