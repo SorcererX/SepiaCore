@@ -42,14 +42,17 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 using sepia::util::ProgArgs;
 
-void catch_int( int ){
-    signal(SIGINT, catch_int);
-    std::cout << "Ctrl+C interrupted program" << std::endl;
+// Ctrl+C (SIGINT), and kill, systemd or a shutdown (SIGTERM): stop the cameras, so the streams are removed.
+void catch_stop( int a_signal )
+{
+    signal(a_signal, catch_stop);
+    std::cout << ( a_signal == SIGTERM ? "Terminated" : "Ctrl+C interrupted program" ) << std::endl;
     SensorInterface::terminateAll();
 }
 
 #ifdef SIGPIPE
-void catch_broken_pipe( int ) {
+void catch_broken_pipe( int )
+{
     signal(SIGPIPE, catch_broken_pipe );
     std::cout << "GOT_SIGNAL: Broken Pipe" << std::endl;
     std::cout << "IGNORING..." << std::endl;
@@ -73,7 +76,8 @@ int main( int argc, char *argv[] )
     {
         std::cout << "Using: " << output_name << std::endl;
     }
-    signal(SIGINT, catch_int);
+    signal(SIGINT, catch_stop);
+    signal(SIGTERM, catch_stop);
 #ifdef SIGPIPE
     signal(SIGPIPE, catch_broken_pipe ); // SIG_IGN
 #endif
