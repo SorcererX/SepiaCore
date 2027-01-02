@@ -252,7 +252,7 @@ namespace
         }
     }
 
-    // The roles of ZWO's controls that captures record.
+    // The roles of ZWO's controls that captures record, and of the cooler's.
     camera_msgs::FeatureRole controlRole( int a_type )
     {
         switch( a_type )
@@ -265,6 +265,14 @@ namespace
                 return camera_msgs::OFFSET;
             case ASI_TEMPERATURE:
                 return camera_msgs::SENSOR_TEMPERATURE;
+            case ASI_COOLER_ON:
+                return camera_msgs::COOLER_ON;
+            case ASI_TARGET_TEMP:
+                return camera_msgs::TARGET_TEMPERATURE;
+            case ASI_COOLER_POWER_PERC:
+                return camera_msgs::COOLER_POWER;
+            case ASI_ANTI_DEW_HEATER:
+                return camera_msgs::DEW_HEATER;
             default:
                 return camera_msgs::NO_ROLE;
         }

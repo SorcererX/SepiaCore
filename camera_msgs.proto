@@ -85,6 +85,13 @@ enum FeatureRole
     GUIDE_SOUTH = 13;
     GUIDE_EAST = 14;
     GUIDE_WEST = 15;
+
+    // Cooling (with SENSOR_TEMPERATURE): the cooler switched on (boolean), the temperature it cools to (°C), how
+    // hard it works (%, read only), and the dew heater (boolean).
+    COOLER_ON = 16;
+    TARGET_TEMPERATURE = 17;
+    COOLER_POWER = 18;
+    DEW_HEATER = 19;
 }
 
 message EnumEntry
